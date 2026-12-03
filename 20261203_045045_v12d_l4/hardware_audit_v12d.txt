@@ -1,0 +1,12 @@
+=== STANDARD EVAL ===
+ONNX: /content/drive/MyDrive/duck_lab/results/20261203_045045_v12d_l4/policy_openduck_v12d_l4.onnx | input=obs shape=[1, 51]
+[standing] 10/10 (100.0%) | mean maxU=+1.000, mean endU=+1.000, mean maxZ=0.165m, mean endZ=0.164m, peakTau=3.23Nm
+[prone   ] 30/30 (100.0%) | mean maxU=+1.000, mean endU=+1.000, mean maxZ=0.165m, mean endZ=0.164m, peakTau=3.23Nm
+Saved GIF: /content/drive/MyDrive/duck_lab/results/20261203_045045_v12d_l4/prone_v12d_eval.gif (150 frames)
+
+=== HARDWARE AUDIT (0/20/40ms + SELF-COLLISION) ===
+=== Open Duck Mini V2 Hardware Pre-Flight Audit: /content/drive/MyDrive/duck_lab/results/20261203_045045_v12d_l4/policy_openduck_v12d_l4.onnx (slew=0.075) ===
+  EXACT delay= 0ms: PASS 20/20 (100.0%) | PeakI= 27.2A HoldI=4.10A | HeadF= 77.9N FootF= 75.1N | PeakV=3.85 | KneeLim= 4.7% HitV=3.21 | Windup=0.46r | EndKnee=1.378
+  EXACT delay=20ms: PASS 20/20 (100.0%) | PeakI= 27.5A HoldI=3.36A | HeadF= 67.3N FootF= 75.5N | PeakV=3.92 | KneeLim= 4.5% HitV=3.22 | Windup=0.46r | EndKnee=1.378
+  EXACT delay=40ms: PASS 20/20 (100.0%) | PeakI= 27.9A HoldI=9.34A | HeadF= 54.6N FootF= 69.8N | PeakV=3.39 | KneeLim= 4.4% HitV=3.24 | Windup=0.46r | EndKnee=1.393
+  SELF-COLLISION ON (20ms): PASS 20/20 (100.0%) | PeakI= 27.5A HoldI=3.33A | HeadF= 83.1N

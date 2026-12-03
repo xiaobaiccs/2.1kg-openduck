@@ -1,0 +1,25 @@
+# ===== 依赖与环境（体积大，可重新生成）=====
+.venv/
+__pycache__/
+*.pyc
+node_modules/
+
+# ===== 安装包（超过 GitHub 单文件 100MB 上限，且可重新下载）=====
+wsl/*.msi
+wsl/*.wsl
+
+# ===== 别人的仓库（原样克隆、未改动；需要时按 README.md 里的地址单独克隆）=====
+/Open_Duck_Mini/
+/Open_Duck_Mini_Runtime/
+/Open_Duck_Playground/
+/microduck_rl/
+
+# ===== 电脑操控助手的临时文件 =====
+/.cua/
+
+# ===== 误产生的空文件（资源管理器里删不掉）=====
+tools/nul
+
+# ===== Windows 系统杂项 =====
+Thumbs.db
+Desktop.ini
