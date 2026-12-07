@@ -1,7 +1,7 @@
 # Open Duck Mini V2 从零装机到真机双策略部署全流程指南
 
 > **适用前提**：你已备齐所有结构打印件、14 颗 `STS3215` 舵机、树莓派 Zero 2W、控制驱动板、`BNO055` IMU、2S 电池/BMS 及基础工具。  
-> **目标**：完成机械与电路组装、舵机刷 ID 与零位标定、树莓派环境搭建，并把 **`policy_openduck_v12d_l4.onnx`（俯卧起立 + 抗摔保持）** 与 **`policy_23347200.onnx`（冻结行走）** 一并部署到真机，实现摔倒自动爬起与切换行走。
+> **目标**：完成机械与电路组装、舵机刷 ID 与零位标定、树莓派环境搭建，把 **`policy_openduck_v12d_l4.onnx`（俯卧起立 + 抗摔保持）** 与 **`policy_openduck_walk_omni_v11_s18_model_7600.onnx`（51 维同构全向高抬腿行走）** 部署到真机，并支持**手机浏览器横屏双摇杆无线遥控（含户外无网 AP 模式）**。
 
 ---
 
@@ -116,7 +116,9 @@ python configure_motor.py --port /dev/ttyACM0 --id <对应ID>
    cd ~/Open_Duck_Mini_Runtime
    pip install -e .
    ```
-5. **蓝牙配对 Xbox 手柄（用于遥控行走与急停）**：
+5. **遥控方式二选一：手机网页遥控（推荐，无需买 Xbox 手柄）或蓝牙 Xbox 手柄**：
+   - **方式 A（手机局域网 / 户外热点网页遥控）**：本仓库 [Open_Duck_Mini_Runtime](Open_Duck_Mini_Runtime) 已内置 `web_controller.py`、`web_teleop.html` 与 `scripts/wifi_ap_switch.sh`。同一 Wi-Fi 下直接在手机浏览器访问 `http://<树莓派IP>:8080`；户外无路由器时在树莓派运行 `sudo bash ~/Open_Duck_Mini_Runtime/scripts/wifi_ap_switch.sh ap` 开启自带 Wi-Fi 热点。
+   - **方式 B（蓝牙 Xbox 手柄，兼容保留）**：
    ```bash
    bluetoothctl
    # 进入交互后依次输入：
@@ -167,22 +169,23 @@ python calibrate_imu.py
 
 ---
 
-## Stage 5：部署 `v12d_l4` 起立 + 行走双策略切换
+## Stage 5：部署 `v12d_l4` 起立 + `omni_v11_s18` 全向行走双策略
 
-从本电脑 `e:\duck-lab\` 复制以下两个模型到树莓派（例如 `~/policies/`）：
+从本电脑 `e:\duck-lab\` 复制以下两个同构 51 维模型到树莓派（例如 `~/policies/`）：
 - 俯卧起立 + 抗摔保持模型：`policy_openduck_v12d_l4.onnx`（51 维观测）
-- 冻结行走模型：`policy_23347200.onnx`（101 维观测）
+- **全向高抬腿行走模型（推荐默认）**：`policy_openduck_walk_omni_v11_s18_model_7600.onnx`（51 维观测，零抖正头静止 + 直腿高抬腿 + 倒退横移 + 方案 A 慢转；原版 `policy_23347200.onnx` 101 维策略保留作备选对照）
 
-然后按 [真机部署指南_v12d起立与行走切换.md](真机部署指南_v12d起立与行走切换.md) 的三条契约修改或新增板载脚本：
+然后按 [真机部署指南_v12d起立与行走切换.md](真机部署指南_v12d起立与行走切换.md) 的三条契约修改或接入板载脚本：
 
 1. **在 `raw_imu.py` 暴露 `BNO055` 重力向量**：
    - `BNO055` 已默认运行在 `NDOF_MODE`，在 `imu_worker()` 中补充读取 `self.imu.gravity`，单位化并校准符号，确保**鸭子正立静止时 `projected_gravity ≈ [0, 0, -1]`**，前趴时 `projected_gravity[0]` 符号与 [sim_standup_and_walk.py](tools/sim_standup_and_walk.py) 一致。
-2. **双策略观测与斜率限幅绝对不可混用**：
+2. **双策略观测与斜率限幅契约**：
    - **`STANDUP`（`v12d_l4`）**：`51` 维观测 `[gyro(3), projected_gravity(3), q-home(14), qd*1.0(14), last_act(14), cmd=[0,0,0]]`，`action_scale = 1.0`，**每拍（`20 ms`）必须做关节硬限位裁剪 `JOINT_LO..JOINT_HI` + `0.075 rad/tick` 斜率限幅**（否则会触发 25 Hz 高频抖动导致电流飙升）。
-   - **`WALK`（`policy_23347200.onnx`）**：`101` 维观测（保留 `v2_rl_walk_mujoco.py` 原结构，注意 **`qd * 0.05`**、原始 `accelero`、`action_scale = 0.25`、`5.24 rad/s` 即 `0.1048 rad/tick` 限幅）。
-3. **50 Hz 状态机切换判据**（直接复用 [sim_standup_and_walk.py](tools/sim_standup_and_walk.py) 验证过的值）：
+   - **`WALK`（`omni_v11_s18_model_7600.onnx` 推荐默认）**：完全同构的 **`51` 维观测**（`[gyro(3), projected_gravity(3), q-home(14), qd*1.0(14), last_act(14), cmd=[vx, vy, _heading_hold(wz)]]`，`action_scale = 1.0`，`0.1048 rad/tick` 斜率限幅 + `JOINT_LO..JOINT_HI` 裁剪；若换回老版 `policy_23347200.onnx` 须改回 `101` 维 `qd * 0.05` 与 `action_scale = 0.25`）。
+3. **50 Hz 状态机切换判据与方案 A 慢转**（直接复用 [sim_standup_and_walk.py](tools/sim_standup_and_walk.py) 验证过的值）：
    - `WALK → STANDUP`：`projected_gravity[2] > -0.70` 连续 `3` 拍（`60 ms`）；
-   - `STANDUP → WALK`：`projected_gravity[2] < -0.93` 且 `max(|gyro[:2]|) < 0.8 rad/s` 连续 `25` 拍（`0.50 s`），切换瞬间清空行走历史动作缓冲并从当前 `prev_target` 平滑接管。
+   - `STANDUP → WALK`：`projected_gravity[2] < -0.93` 且 `max(|gyro[:2]|) < 0.8 rad/s` 连续 `25` 拍（`0.50 s`），清零 `last_act` 与 `heading_target` 后平滑切回全向行走；
+   - 低速转向 `|wz| <= 0.35 rad/s` 时启用率积分 `_heading_hold` 闭环追踪航向角，消除死区。
 
 ---
 
@@ -191,9 +194,9 @@ python calibrate_imu.py
 1. **第 1 步（只读传感器，不开电机）**：
    - 拎起鸭子分别直立、俯卧前趴、仰卧、左右歪斜，终端打印 `projected_gravity`、`gyro` 与 14 路 `q - home` 误差，确认所有方向符号与仿真完全一致。
 2. **第 2 步（架空低频空跑）**：
-   - 架空双手保护，先只运行 `policy_23347200.onnx` 行走脚本 `python v2_rl_walk_mujoco.py --onnx_model_path ~/policies/policy_23347200.onnx`，确认 50 Hz 串口无超时报错、腿部步态左右对称、头颈无撞限位。
+   - 架空双手保护，运行 50 Hz 行走控制确认串口无超时报错、腿部步态左右对称、头颈无撞限位（默认全向策略 `policy_openduck_walk_omni_v11_s18_model_7600.onnx`，也可先用 `v2_rl_walk_mujoco.py --onnx_model_path ~/policies/policy_23347200.onnx` 单独验证硬件底层）。
 3. **第 3 步（厚瑜伽垫 / 海绵垫测纯起立 `STANDUP`）**：
    - 暂时关闭自动切 `WALK`（只允许 `STANDUP` 状态保持站稳），把鸭子俯卧放在厚海绵垫上，手指随时准备抓提提手或断电：
    - 观察能否 `~1.2 s` 左右干脆起身并保持零抖动静止站稳；连续试跑 5 次后触摸双膝舵机外壳温度，确认无异常烫手且 2S 电源未跌压断电。
-4. **第 4 步（开启 `WALK ↔ STANDUP` 全自动切换）**：
-   - 打开双策略自动状态机，俯卧起步 → 自动起身站稳 `0.5 s` → 自动进入行走；再用手轻推使其歪倒，验证自动接管爬起并继续前行。
+4. **第 4 步（开启 `WALK ↔ STANDUP` 全自动切换 + 手机网页遥控）**：
+   - 打开双策略自动状态机，俯卧起步 → 自动起身站稳 `0.5 s` → 自动进入 `omni_v11_s18` 零抖端立，手机推摇杆测试慢转/进退/横移，再用手轻推使其歪倒，验证自动接管爬起并继续前行。
