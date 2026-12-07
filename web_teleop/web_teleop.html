@@ -1,0 +1,1770 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Open Duck Mini V2 · 无线驾驶舱</title>
+  <style>
+    :root {
+      --bg: #090b10;
+      --bg-panel: rgba(255, 255, 255, 0.06);
+      --bg-card: rgba(255, 255, 255, 0.09);
+      --glass-sheen: linear-gradient(135deg, rgba(255, 255, 255, 0.20) 0%, rgba(255, 255, 255, 0.03) 38%, rgba(255, 255, 255, 0.01) 100%);
+      --glass-rim: rgba(255, 255, 255, 0.24);
+      --glass-highlight: rgba(255, 255, 255, 0.42);
+      --glass-blur: 14px;
+      --line: rgba(255, 255, 255, 0.20);
+      --line-strong: rgba(251, 191, 36, 0.58);
+      --text: #f8fafc;
+      --muted: #cbd5e1;
+      --cyan: #fbbf24;
+      --cyan-glow: rgba(251, 191, 36, 0.36);
+      --amber: #fb923c;
+      --amber-glow: rgba(251, 146, 60, 0.38);
+      --emerald: #34d399;
+      --red: #f43f5e;
+      --red-glow: rgba(244, 63, 94, 0.42);
+      --duck-yellow: #facc15;
+      --duck-orange: #fb923c;
+      --duck-shell: #eab308;
+      --duck-bg-opacity: 0.72;
+      --target-size: 36px;
+      --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+      --sans: system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+
+    body[data-theme="sunny"] {
+      --bg: #fef3c7;
+      --bg-panel: rgba(255, 255, 255, 0.34);
+      --bg-card: rgba(255, 255, 255, 0.50);
+      --glass-sheen: linear-gradient(135deg, rgba(255, 255, 255, 0.65) 0%, rgba(255, 255, 255, 0.14) 42%, rgba(255, 255, 255, 0.05) 100%);
+      --glass-rim: rgba(255, 255, 255, 0.78);
+      --glass-highlight: rgba(255, 255, 255, 0.92);
+      --line: rgba(217, 119, 6, 0.25);
+      --line-strong: rgba(234, 88, 12, 0.55);
+      --text: #1c1917;
+      --muted: #57534e;
+      --cyan: #d97706;
+      --cyan-glow: rgba(245, 158, 11, 0.32);
+      --amber: #ea580c;
+      --amber-glow: rgba(234, 88, 12, 0.32);
+      --emerald: #059669;
+    }
+
+    body[data-theme="cyber"] {
+      --bg: #070b12;
+      --bg-panel: rgba(255, 255, 255, 0.05);
+      --bg-card: rgba(255, 255, 255, 0.08);
+      --glass-sheen: linear-gradient(135deg, rgba(186, 230, 253, 0.22) 0%, rgba(255, 255, 255, 0.03) 38%, transparent 100%);
+      --glass-rim: rgba(186, 230, 253, 0.24);
+      --glass-highlight: rgba(224, 242, 254, 0.44);
+      --line: rgba(148, 163, 184, 0.22);
+      --line-strong: rgba(56, 189, 248, 0.52);
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --cyan: #22d3ee;
+      --cyan-glow: rgba(34, 211, 238, 0.36);
+      --amber: #f59e0b;
+      --amber-glow: rgba(245, 158, 11, 0.36);
+    }
+
+    @media (pointer: coarse) {
+      :root { --target-size: 44px; }
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100dvh;
+      background:
+        radial-gradient(circle at 50% -10%, rgba(34, 211, 238, 0.12), transparent 55%),
+        radial-gradient(circle at 15% 85%, rgba(16, 185, 129, 0.08), transparent 45%),
+        radial-gradient(circle at 85% 85%, rgba(245, 158, 11, 0.08), transparent 45%),
+        var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      overflow: hidden;
+      overscroll-behavior: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    /* Hero Open Duck Mini V2 Studio Backdrop (replaces dull grid) */
+    .duck-backdrop {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 0;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      overflow: hidden;
+    }
+
+    .duck-backdrop::before {
+      content: "";
+      position: absolute;
+      bottom: -6%;
+      left: 50%;
+      width: min(82vw, 560px);
+      height: 160px;
+      transform: translateX(-50%);
+      border-radius: 50%;
+      background: radial-gradient(ellipse at center, var(--cyan-glow) 0%, rgba(251, 146, 60, 0.14) 45%, transparent 75%);
+      filter: blur(18px);
+    }
+
+    .duck-backdrop img {
+      height: min(92dvh, 700px);
+      width: auto;
+      max-width: 92vw;
+      object-fit: contain;
+      margin-bottom: max(2px, env(safe-area-inset-bottom, 0px));
+      opacity: var(--duck-bg-opacity);
+      filter: drop-shadow(0 16px 38px rgba(0, 0, 0, 0.72)) drop-shadow(0 0 28px var(--cyan-glow));
+      transition: opacity 0.12s ease, filter 0.25s ease;
+    }
+
+    body[data-theme="sunny"] .duck-backdrop img {
+      opacity: var(--duck-bg-opacity);
+      filter: drop-shadow(0 12px 26px rgba(120, 53, 15, 0.42)) contrast(1.08);
+    }
+
+    .app {
+      position: relative;
+      z-index: 1;
+      display: grid;
+      grid-template-rows: auto 1fr;
+      width: 100%;
+      height: 100dvh;
+      padding:
+        max(6px, env(safe-area-inset-top, 0px))
+        max(10px, env(safe-area-inset-right, 0px))
+        max(8px, env(safe-area-inset-bottom, 0px))
+        max(10px, env(safe-area-inset-left, 0px));
+      gap: 8px;
+    }
+
+    button, [role="button"] {
+      font-family: inherit;
+      color: var(--text);
+      min-block-size: var(--target-size);
+      min-inline-size: var(--target-size);
+      border: 1px solid var(--glass-rim);
+      background: var(--glass-sheen), var(--bg-card);
+      box-shadow: inset 0 1px 0 var(--glass-highlight), 0 4px 12px rgba(0, 0, 0, 0.12);
+      border-radius: 12px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      font-weight: 600;
+      font-size: clamp(11px, 1.35vw, 13px);
+      padding: 0 10px;
+      transition: transform 0.08s ease, border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+      touch-action: manipulation;
+    }
+
+    button:active, button.is-active {
+      transform: scale(0.96);
+    }
+
+    .mono {
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* ─────────── Top Telemetry HUD Bar ─────────── */
+    .hud-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 12px;
+      background: var(--glass-sheen), var(--bg-panel);
+      border: 1px solid var(--glass-rim);
+      border-radius: 16px;
+      box-shadow:
+        inset 0 1px 0 var(--glass-highlight),
+        inset 0 -1px 0 rgba(0, 0, 0, 0.12),
+        0 8px 24px rgba(0, 0, 0, 0.2);
+      -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(180%);
+      backdrop-filter: blur(var(--glass-blur)) saturate(180%);
+      flex-wrap: wrap;
+    }
+
+    .hud-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    body[data-theme="sunny"] button:not(.estop-btn) {
+      color: var(--text);
+    }
+    #projBtn.is-active {
+      border-color: var(--cyan);
+      background: rgba(251, 191, 36, 0.22);
+      color: var(--cyan);
+      box-shadow: 0 0 12px var(--cyan-glow);
+    }
+    body[data-theme="sunny"] .brand {
+      color: #1c1917;
+    }
+    body[data-theme="sunny"] .pad-title {
+      color: #44403c;
+    }
+    body[data-theme="sunny"] .pad-readout {
+      background: rgba(254, 243, 199, 0.9);
+      color: #b45309;
+    }
+    body[data-theme="sunny"] .pill {
+      background: rgba(255, 251, 235, 0.92);
+    }
+    body[data-theme="sunny"] .attitude-card {
+      background: rgba(254, 249, 195, 0.55);
+    }
+    body[data-theme="sunny"] .metric-item strong {
+      color: #1c1917;
+    }
+    body[data-theme="sunny"] .stick-base {
+      background: radial-gradient(circle, rgba(250, 204, 21, 0.25) 0%, rgba(254, 243, 199, 0.85) 70%, rgba(253, 224, 71, 0.65) 100%);
+      border-color: rgba(217, 119, 6, 0.45);
+      box-shadow: inset 0 0 20px rgba(217, 119, 6, 0.16), 0 6px 18px rgba(245, 158, 11, 0.14);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      font-size: clamp(12px, 1.5vw, 14px);
+      color: #f8fafc;
+    }
+    .brand-duck-badge {
+      width: 24px;
+      height: 24px;
+      flex: none;
+      filter: drop-shadow(0 0 6px rgba(250, 204, 21, 0.45));
+    }
+
+    .brand-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--red);
+      box-shadow: 0 0 8px var(--red);
+      transition: background 0.2s, box-shadow 0.2s;
+    }
+    .brand-dot.online {
+      background: var(--emerald);
+      box-shadow: 0 0 10px var(--emerald);
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: clamp(11px, 1.25vw, 12px);
+      font-weight: 600;
+      border: 1px solid var(--line);
+      background: rgba(10, 15, 26, 0.7);
+      white-space: nowrap;
+    }
+
+    .state-pill[data-state="WALK"] {
+      color: var(--cyan);
+      border-color: rgba(34, 211, 238, 0.45);
+      background: rgba(34, 211, 238, 0.12);
+    }
+    .state-pill[data-state="STANDUP"] {
+      color: var(--amber);
+      border-color: rgba(245, 158, 11, 0.5);
+      background: rgba(245, 158, 11, 0.14);
+    }
+    .state-pill[data-state="PAUSED"] {
+      color: var(--red);
+      border-color: rgba(244, 63, 94, 0.55);
+      background: rgba(244, 63, 94, 0.15);
+    }
+
+    .estop-btn {
+      background: linear-gradient(135deg, #be123c, #e11d48);
+      border-color: rgba(251, 113, 133, 0.7);
+      color: #fff;
+      padding: 0 14px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      box-shadow: 0 0 16px rgba(225, 29, 72, 0.35);
+    }
+    .estop-btn.is-paused {
+      background: linear-gradient(135deg, #047857, #10b981);
+      border-color: rgba(52, 211, 153, 0.7);
+      box-shadow: 0 0 16px rgba(16, 185, 129, 0.35);
+    }
+
+    /* ─────────── Main 3-Column Cockpit ─────────── */
+    .cockpit {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(248px, 34%) minmax(0, 1fr);
+      gap: 10px;
+      min-height: 0;
+      align-items: stretch;
+    }
+
+    .pad-panel {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      background:
+        var(--glass-sheen),
+        radial-gradient(circle at 50% 52%, var(--cyan-glow) 0%, transparent 54%),
+        var(--bg-panel);
+      border: 1px solid var(--glass-rim);
+      border-radius: 22px;
+      padding: 12px 14px;
+      overflow: hidden;
+      touch-action: none;
+      box-shadow:
+        inset 0 1px 1px var(--glass-highlight),
+        inset 0 -1px 2px rgba(0, 0, 0, 0.16),
+        0 14px 34px rgba(0, 0, 0, 0.24);
+      -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(180%);
+      backdrop-filter: blur(var(--glass-blur)) saturate(180%);
+    }
+
+    /* Corner HUD Cockpit Brackets */
+    .pad-panel::before, .pad-panel::after {
+      content: "";
+      position: absolute;
+      width: 18px;
+      height: 18px;
+      pointer-events: none;
+      border-color: var(--line-strong);
+      border-style: solid;
+    }
+    .pad-panel::before {
+      top: 8px;
+      left: 8px;
+      border-width: 2px 0 0 2px;
+      border-top-left-radius: 6px;
+    }
+    .pad-panel::after {
+      bottom: 8px;
+      right: 8px;
+      border-width: 0 2px 2px 0;
+      border-bottom-right-radius: 6px;
+    }
+
+    .pad-header {
+      width: 100%;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      pointer-events: none;
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .pad-meters {
+      width: 100%;
+      max-width: 280px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      pointer-events: none;
+    }
+
+    .meter-row {
+      display: grid;
+      grid-template-columns: 44px 1fr 42px;
+      align-items: center;
+      gap: 6px;
+      font-size: 10px;
+      color: var(--muted);
+    }
+
+    .meter-track {
+      position: relative;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.18);
+      overflow: hidden;
+    }
+    .meter-center-tick {
+      position: absolute;
+      left: 50%;
+      top: 0;
+      bottom: 0;
+      width: 1px;
+      background: rgba(148, 163, 184, 0.45);
+      z-index: 1;
+    }
+    .meter-fill {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 50%;
+      width: 0%;
+      background: var(--cyan);
+      border-radius: 999px;
+      transition: left 0.04s linear, width 0.04s linear;
+    }
+
+    .stick-stage {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin: auto 0;
+      pointer-events: none;
+    }
+
+    .stick-compass {
+      position: absolute;
+      inset: -8px;
+      width: calc(100% + 16px);
+      height: calc(100% + 16px);
+      pointer-events: none;
+      opacity: 0.72;
+    }
+
+    .pad-footer-badge {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 10px;
+      background: rgba(148, 163, 184, 0.08);
+      border: 1px dashed var(--line);
+      font-size: 11px;
+      color: var(--muted);
+      pointer-events: none;
+    }
+
+    .pad-title {
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: #cbd5e1;
+      text-transform: uppercase;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .pad-readout {
+      color: var(--cyan);
+      font-size: 11px;
+      background: rgba(7, 11, 18, 0.75);
+      padding: 2px 7px;
+      border-radius: 6px;
+      border: 1px solid var(--line);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .pad-panel.head-mode .pad-readout {
+      color: var(--amber);
+    }
+
+    /* Virtual Joystick Visual Ring */
+    .stick-base {
+      position: relative;
+      width: clamp(154px, 36dvh, 240px);
+      height: clamp(154px, 36dvh, 240px);
+      border-radius: 50%;
+      background:
+        radial-gradient(circle, rgba(34, 211, 238, 0.09) 0%, rgba(15, 23, 38, 0.65) 68%, rgba(30, 41, 59, 0.9) 100%);
+      border: 1.5px solid rgba(56, 189, 248, 0.3);
+      box-shadow:
+        inset 0 0 28px rgba(0, 0, 0, 0.65),
+        0 0 24px rgba(34, 211, 238, 0.08);
+      touch-action: none;
+      pointer-events: auto;
+      transition: transform 0.08s ease;
+    }
+
+    .pad-panel.head-mode .stick-base {
+      background:
+        radial-gradient(circle, rgba(245, 158, 11, 0.11) 0%, rgba(15, 23, 38, 0.65) 68%, rgba(30, 41, 59, 0.9) 100%);
+      border-color: rgba(245, 158, 11, 0.42);
+      box-shadow: inset 0 0 28px rgba(0, 0, 0, 0.65), 0 0 24px rgba(245, 158, 11, 0.1);
+    }
+
+    /* Crosshair & Deadzone ring */
+    .stick-base::before {
+      content: "";
+      position: absolute;
+      inset: 14%;
+      border-radius: 50%;
+      border: 1px dashed rgba(148, 163, 184, 0.22);
+      pointer-events: none;
+    }
+    .stick-base::after {
+      content: "";
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 16%;
+      height: 16%;
+      transform: translate(-50%, -50%);
+      border-radius: 50%;
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      pointer-events: none;
+    }
+
+    .stick-axis-x, .stick-axis-y {
+      position: absolute;
+      background: rgba(148, 163, 184, 0.15);
+      pointer-events: none;
+    }
+    .stick-axis-x { left: 10%; right: 10%; top: 50%; height: 1px; }
+    .stick-axis-y { top: 10%; bottom: 10%; left: 50%; width: 1px; }
+
+    .stick-knob {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 35%;
+      height: 35%;
+      margin-left: -17.5%;
+      margin-top: -17.5%;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background:
+        radial-gradient(ellipse at 32% 22%, rgba(255, 255, 255, 0.78) 0%, rgba(255, 255, 255, 0.12) 34%, transparent 55%),
+        radial-gradient(circle at 38% 32%, #fde047, #eab308 62%, #a16207 100%);
+      border: 1.5px solid rgba(255, 255, 255, 0.78);
+      box-shadow: 0 6px 20px var(--cyan-glow), inset 0 2px 5px rgba(255, 255, 255, 0.65), inset 0 -2px 6px rgba(0, 0, 0, 0.25);
+      pointer-events: none;
+      will-change: transform;
+      transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    body[data-theme="cyber"] .stick-knob {
+      background: radial-gradient(circle at 35% 30%, #67e8f9, #0891b2 65%, #164e63 100%);
+    }
+
+    .stick-knob svg {
+      width: 56%;
+      height: 56%;
+      opacity: 0.92;
+      filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.35));
+    }
+
+    .stick-base.dragging .stick-knob {
+      transition: none;
+      box-shadow: 0 0 26px var(--cyan), inset 0 2px 6px rgba(255, 255, 255, 0.6);
+    }
+
+    .pad-panel.head-mode .stick-knob {
+      background: radial-gradient(circle at 35% 30%, #fdba74, #ea580c 65%, #9a3412 100%);
+      box-shadow: 0 4px 16px var(--amber-glow), inset 0 2px 4px rgba(255, 255, 255, 0.4);
+    }
+
+    .pad-hint {
+      position: absolute;
+      bottom: 8px;
+      font-size: 11px;
+      color: var(--muted);
+      pointer-events: none;
+      text-align: center;
+    }
+
+    /* ─────────── Center Console & Telemetry Deck ─────────── */
+    .center-deck {
+      container: deck / inline-size;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 8px;
+      background: var(--glass-sheen), var(--bg-panel);
+      border: 1px solid var(--glass-rim);
+      border-radius: 22px;
+      padding: 10px;
+      overflow-y: auto;
+      scrollbar-width: none;
+      box-shadow:
+        inset 0 1px 1px var(--glass-highlight),
+        inset 0 -1px 2px rgba(0, 0, 0, 0.16),
+        0 14px 34px rgba(0, 0, 0, 0.24);
+      -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(180%);
+      backdrop-filter: blur(var(--glass-blur)) saturate(180%);
+    }
+    .center-deck::-webkit-scrollbar { display: none; }
+
+    /* Duck Digital Twin + Attitude Gauge */
+    .attitude-card {
+      display: grid;
+      grid-template-columns: 92px 1fr;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 14px;
+      background: rgba(7, 11, 18, 0.72);
+      border: 1px solid var(--line);
+    }
+
+    .duck-stage {
+      position: relative;
+      width: 88px;
+      height: 88px;
+      border-radius: 14px;
+      overflow: hidden;
+      border: 1.5px solid var(--line-strong);
+      background:
+        radial-gradient(circle at 50% 25%, rgba(250, 204, 21, 0.16), transparent 68%),
+        linear-gradient(180deg, rgba(15, 23, 42, 0.85) 0%, rgba(15, 23, 42, 0.85) 76%, rgba(251, 191, 36, 0.16) 76.5%, rgba(30, 41, 59, 0.95) 100%);
+      box-shadow: inset 0 0 14px rgba(0, 0, 0, 0.55);
+    }
+    body[data-theme="sunny"] .duck-stage {
+      background:
+        radial-gradient(circle at 50% 25%, rgba(250, 204, 21, 0.35), transparent 70%),
+        linear-gradient(180deg, #fffbeb 0%, #fef3c7 76%, #fde68a 76.5%, #fcd34d 100%);
+      box-shadow: inset 0 0 10px rgba(217, 119, 6, 0.15);
+    }
+
+    .duck-twin-svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .quack-bubble {
+      position: absolute;
+      top: 4px;
+      right: 4px;
+      padding: 1px 5px;
+      border-radius: 999px;
+      background: #fb923c;
+      color: #fff;
+      font-size: 9px;
+      font-weight: 800;
+      letter-spacing: 0.03em;
+      opacity: 0;
+      transform: translateY(4px) scale(0.8);
+      transition: opacity 0.18s ease, transform 0.22s ease;
+      pointer-events: none;
+    }
+    .quack-bubble.show {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px 8px;
+      font-size: 11px;
+      min-width: 0;
+    }
+    .metric-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 4px;
+      color: var(--muted);
+      white-space: nowrap;
+      min-width: 0;
+    }
+    .metric-item strong {
+      color: #f1f5f9;
+      font-family: var(--mono);
+    }
+
+    /* Segmented Speed Limit Gears */
+    .section-label {
+      font-size: 10px;
+      color: var(--muted);
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      margin-bottom: 4px;
+      display: flex;
+      justify-content: space-between;
+    }
+
+    .gear-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 5px;
+    }
+
+    .gear-btn.selected {
+      border-color: var(--cyan);
+      background: rgba(34, 211, 238, 0.16);
+      color: var(--cyan);
+      box-shadow: 0 0 12px rgba(34, 211, 238, 0.2);
+    }
+
+    .ctrl-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+    }
+
+    .sprint-btn.is-active {
+      border-color: var(--emerald);
+      background: rgba(52, 211, 153, 0.2);
+      color: var(--emerald);
+      box-shadow: 0 0 14px rgba(52, 211, 153, 0.25);
+    }
+
+    .head-btn.is-active {
+      border-color: var(--amber);
+      background: rgba(245, 158, 11, 0.2);
+      color: var(--amber);
+      box-shadow: 0 0 14px rgba(245, 158, 11, 0.25);
+    }
+
+    .slider-row {
+      display: grid;
+      grid-template-columns: 52px 1fr 38px;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .deck-tabs {
+      display: none;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      flex: none;
+    }
+    .deck-tab-btn {
+      min-block-size: 26px !important;
+      height: 26px;
+      font-size: 11px !important;
+      border-radius: 8px !important;
+      padding: 0 6px !important;
+      opacity: 0.72;
+    }
+    .deck-tab-btn.active {
+      opacity: 1;
+      border-color: var(--cyan);
+      color: var(--cyan);
+      background: rgba(251, 191, 36, 0.16);
+    }
+    .deck-pane {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    /* ─────────── Compact Mobile Landscape Adaptation (Phone Browser 240-540px tall) ─────────── */
+    @media (orientation: landscape) and (max-height: 540px) {
+      .app {
+        padding:
+          max(3px, env(safe-area-inset-top, 0px))
+          max(8px, env(safe-area-inset-right, 0px))
+          max(4px, env(safe-area-inset-bottom, 0px))
+          max(8px, env(safe-area-inset-left, 0px));
+        gap: 5px;
+      }
+      .hud-bar {
+        padding: 3px 8px;
+        gap: 4px;
+        border-radius: 12px;
+        flex-wrap: nowrap;
+      }
+      .hud-group {
+        gap: 5px;
+        flex-wrap: nowrap;
+      }
+      .brand span {
+        font-size: 11px;
+      }
+      .pill {
+        padding: 2px 7px;
+        font-size: 10px;
+      }
+      .hud-bar button {
+        min-block-size: 30px;
+        height: 30px;
+        padding: 0 8px;
+        font-size: 11px;
+        border-radius: 8px;
+        white-space: nowrap;
+      }
+      .cockpit {
+        grid-template-columns: minmax(0, 1fr) minmax(242px, 37%) minmax(0, 1fr);
+        gap: 6px;
+      }
+      .pad-panel {
+        padding: 6px 8px;
+        border-radius: 14px;
+      }
+      .pad-panel::before, .pad-panel::after {
+        width: 12px;
+        height: 12px;
+      }
+      .pad-header {
+        font-size: 10px;
+      }
+      .pad-readout {
+        font-size: 10px;
+        padding: 1px 5px;
+      }
+      .pad-meters {
+        display: none;
+      }
+      .pad-footer-badge {
+        display: none;
+      }
+      .stick-base {
+        width: clamp(112px, calc(100dvh - 94px), 210px);
+        height: clamp(112px, calc(100dvh - 94px), 210px);
+      }
+      .center-deck {
+        padding: 6px 8px;
+        gap: 5px;
+        border-radius: 14px;
+        justify-content: flex-start;
+      }
+      .deck-tabs {
+        display: grid;
+      }
+      .deck-pane {
+        display: none;
+        gap: 5px;
+      }
+      .deck-pane.active {
+        display: flex;
+      }
+      .attitude-card {
+        grid-template-columns: 56px 1fr;
+        gap: 8px;
+        padding: 4px 8px;
+        border-radius: 10px;
+      }
+      .duck-stage {
+        width: 52px;
+        height: 52px;
+        border-radius: 10px;
+      }
+      .metrics-grid {
+        font-size: 10px;
+        gap: 2px 6px;
+      }
+      .section-label {
+        display: none;
+      }
+      .gear-row button, .ctrl-grid button, .preview-banner button {
+        min-block-size: 29px;
+        height: 29px;
+        font-size: 10.5px;
+        padding: 0 5px;
+        border-radius: 8px;
+        white-space: nowrap;
+      }
+      .ctrl-grid {
+        grid-template-columns: repeat(3, 1fr);
+        gap: 4px;
+      }
+    }
+
+    @media (orientation: landscape) and (max-height: 340px) {
+      .gear-row button, .ctrl-grid button, .preview-banner button {
+        min-block-size: 25px;
+        height: 25px;
+        font-size: 10px;
+      }
+      .attitude-card {
+        grid-template-columns: 48px 1fr;
+        padding: 3px 6px;
+      }
+      .duck-stage {
+        width: 44px;
+        height: 44px;
+      }
+      .stick-base {
+        width: clamp(104px, calc(100dvh - 88px), 170px);
+        height: clamp(104px, calc(100dvh - 88px), 170px);
+      }
+    }
+
+    @media (orientation: landscape) and (min-height: 400px) and (max-height: 540px) {
+      .pad-meters {
+        display: flex;
+        gap: 2px;
+      }
+      .stick-base {
+        width: clamp(120px, calc(100dvh - 135px), 210px);
+        height: clamp(120px, calc(100dvh - 135px), 210px);
+      }
+    }
+
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--cyan);
+      height: 22px;
+      cursor: pointer;
+    }
+
+    .preview-banner {
+      display: none;
+      gap: 6px;
+    }
+    .preview-banner.visible {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+    }
+    .warn-btn {
+      border-color: rgba(245, 158, 11, 0.45);
+      color: #fcd34d;
+    }
+
+    /* Portrait Hint Overlay */
+    .portrait-overlay {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 40;
+      background: rgba(7, 11, 18, 0.92);
+      backdrop-filter: blur(8px);
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 24px;
+      gap: 14px;
+    }
+
+    @media (orientation: portrait) and (max-width: 720px) {
+      .portrait-overlay:not(.dismissed) {
+        display: flex;
+      }
+      .cockpit {
+        grid-template-columns: 1fr 1fr;
+        grid-template-rows: 1fr auto;
+      }
+      .center-deck {
+        grid-column: 1 / -1;
+        order: 3;
+      }
+    }
+
+    .kbd-tip {
+      display: none;
+    }
+    @media (hover: hover) and (pointer: fine) {
+      .kbd-tip {
+        display: inline;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="duck-backdrop" aria-hidden="true">
+    <img src="/duck_bg.webp" alt="">
+  </div>
+  <div class="app">
+    <!-- Top HUD -->
+    <header class="hud-bar">
+      <div class="hud-group">
+        <div class="brand">
+          <span class="brand-dot" id="connDot" aria-hidden="true"></span>
+          <svg class="brand-duck-badge" viewBox="0 0 40 40" aria-hidden="true">
+            <!-- B-Duck x Open Duck Mini V2 Cute Head Badge -->
+            <line x1="14" y1="9" x2="11" y2="3" stroke="#94a3b8" stroke-width="2.2" stroke-linecap="round"/>
+            <line x1="26" y1="9" x2="29" y2="3" stroke="#94a3b8" stroke-width="2.2" stroke-linecap="round"/>
+            <circle cx="11" cy="3" r="1.8" fill="#fbbf24"/>
+            <circle cx="29" cy="3" r="1.8" fill="#fbbf24"/>
+            <circle cx="20" cy="21" r="13.5" fill="#facc15" stroke="#fde047" stroke-width="1.4"/>
+            <circle cx="14.5" cy="18.5" r="2.6" fill="#0f172a"/>
+            <circle cx="25.5" cy="18.5" r="2.6" fill="#0f172a"/>
+            <circle cx="15.3" cy="17.7" r="0.9" fill="#fff"/>
+            <circle cx="26.3" cy="17.7" r="0.9" fill="#fff"/>
+            <ellipse cx="20" cy="24.8" rx="7.2" ry="3.6" fill="#fb923c" stroke="#c2410c" stroke-width="1"/>
+          </svg>
+          <span>OPEN DUCK MINI V2</span>
+        </div>
+        <span class="pill mono" id="connText">连接中…</span>
+        <span class="pill mono" id="rttPill">RTT -- ms</span>
+        <span class="pill state-pill mono" id="statePill" data-state="WALK">WALK</span>
+      </div>
+
+      <div class="hud-group">
+        <span class="pill mono kbd-tip">键盘: WASD 移动 · ←/→ 转向 · Space 急停</span>
+        <button id="themeBtn" type="button" aria-label="切换鸭子界面皮肤">🎨 黑金萌鸭</button>
+        <button id="fsBtn" type="button" aria-label="切换全屏">⛶ 全屏</button>
+        <button id="estopBtn" class="estop-btn" type="button" aria-label="急停或恢复">■ E-STOP 暂停</button>
+      </div>
+    </header>
+
+    <!-- Main Dual-Joystick Cockpit -->
+    <main class="cockpit">
+      <!-- Left Stick: Move (vx, vy) -->
+      <section class="pad-panel" id="leftPadPanel" aria-label="左侧移动摇杆区">
+        <div class="pad-header">
+          <span class="pad-title" id="leftPadTitle">MOVE · 前后 / 横移</span>
+          <span class="pad-readout mono" id="leftReadout">vx +0.00 · vy +0.00</span>
+        </div>
+
+        <div class="pad-meters">
+          <div class="meter-row">
+            <span id="vxMeterLabel">前后 VX</span>
+            <div class="meter-track"><div class="meter-center-tick"></div><div class="meter-fill" id="vxFill"></div></div>
+            <span class="mono" id="vxPct">0%</span>
+          </div>
+          <div class="meter-row">
+            <span id="vyMeterLabel">横移 VY</span>
+            <div class="meter-track"><div class="meter-center-tick"></div><div class="meter-fill" id="vyFill"></div></div>
+            <span class="mono" id="vyPct">0%</span>
+          </div>
+        </div>
+
+        <div class="stick-stage">
+          <svg class="stick-compass" viewBox="0 0 220 220" aria-hidden="true">
+            <circle cx="110" cy="110" r="103" fill="none" stroke="currentColor" stroke-opacity="0.24" stroke-width="1" stroke-dasharray="3 6"/>
+            <text x="110" y="23" text-anchor="middle" font-size="8.5" font-weight="700" fill="currentColor" opacity="0.65">前 FWD</text>
+            <text x="110" y="203" text-anchor="middle" font-size="8.5" font-weight="700" fill="currentColor" opacity="0.55">后 BACK</text>
+            <text x="16" y="113" text-anchor="start" font-size="8.5" font-weight="700" fill="currentColor" opacity="0.55">L</text>
+            <text x="204" y="113" text-anchor="end" font-size="8.5" font-weight="700" fill="currentColor" opacity="0.55">R</text>
+          </svg>
+          <div class="stick-base" id="leftStick">
+            <div class="stick-axis-x"></div>
+            <div class="stick-axis-y"></div>
+            <div class="stick-knob" id="leftKnob">
+              <!-- Webbed Duck Footprint Emblem -->
+              <svg viewBox="0 0 36 36" aria-hidden="true">
+                <path d="M18 28 L8 15 Q13 18 18 11 Q23 18 28 15 Z" fill="#7c2d12" opacity="0.82"/>
+                <circle cx="9" cy="13" r="2.1" fill="#7c2d12" opacity="0.82"/>
+                <circle cx="18" cy="9" r="2.3" fill="#7c2d12" opacity="0.82"/>
+                <circle cx="27" cy="13" r="2.1" fill="#7c2d12" opacity="0.82"/>
+              </svg>
+            </div>
+          </div>
+        </div>
+
+        <div class="pad-footer-badge">
+          <span style="display:inline-flex;align-items:center;gap:5px;">
+            <svg width="18" height="14" viewBox="0 0 32 24" aria-hidden="true">
+              <path d="M8 18 L3 10 Q6 12 8 7 Q10 12 13 10 Z" fill="#fb923c" opacity="0.9"/>
+              <path d="M23 14 L18 6 Q21 8 23 3 Q25 8 28 6 Z" fill="#facc15" opacity="0.9"/>
+            </svg>
+            <span>左拇指全向移动 · 松手归零</span>
+          </span>
+          <span class="mono" id="leftGearBadge">限速 75%</span>
+        </div>
+      </section>
+
+      <!-- Center Telemetry & Action Deck -->
+      <section class="center-deck" aria-label="姿态遥测与功能控制区">
+        <div class="deck-tabs" role="tablist" aria-label="功能区切换">
+          <button type="button" class="deck-tab-btn active" id="tabCtrlBtn">🎮 驾驶主控</button>
+          <button type="button" class="deck-tab-btn" id="tabTuneBtn">⚙️ 天线 · 透视</button>
+        </div>
+
+        <div class="deck-pane active" id="paneCtrl">
+          <div class="attitude-card">
+            <div class="duck-stage" aria-label="小鸭子实时姿态数字孪生">
+              <span class="quack-bubble" id="quackBubble">QUACK! ♪</span>
+              <svg class="duck-twin-svg" viewBox="0 0 100 100" aria-hidden="true">
+                <!-- Ground shadow -->
+                <ellipse id="duckShadow" cx="50" cy="83" rx="22" ry="4.5" fill="rgba(0,0,0,0.42)"/>
+                <g id="duckBodyGroup" transform="translate(50, 79)">
+                  <!-- Reverse-joint Open Duck Mini V2 Legs + Orange TPU Duck Feet -->
+                  <g id="duckLegL">
+                    <path d="M-9 -21 L-15 -11 L-10 -3" fill="none" stroke="#94a3b8" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+                    <ellipse cx="-11" cy="0" rx="8.5" ry="3.3" fill="#fb923c" stroke="#9a3412" stroke-width="1"/>
+                  </g>
+                  <g id="duckLegR">
+                    <path d="M9 -21 L15 -11 L10 -3" fill="none" stroke="#cbd5e1" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+                    <ellipse cx="11" cy="0" rx="8.5" ry="3.3" fill="#fb923c" stroke="#9a3412" stroke-width="1"/>
+                  </g>
+                  <!-- Trunk Chassis -->
+                  <rect x="-14" y="-36" width="28" height="19" rx="7" fill="#facc15" stroke="#ca8a04" stroke-width="1.3"/>
+                  <rect x="-8" y="-31" width="16" height="9" rx="3" fill="#1e293b" opacity="0.85"/>
+                  <circle cx="0" cy="-26.5" r="2.2" fill="#38bdf8" id="chestCoreLed"/>
+                  <!-- Articulated Head + Neck + Antennas + Beak -->
+                  <g id="duckHeadGroup" transform="translate(0, -37)">
+                    <rect x="-3.5" y="-8" width="7" height="10" rx="3" fill="#64748b"/>
+                    <!-- Antennas driven by LT/RT sliders -->
+                    <g id="duckAntL" transform="translate(-8, -32)">
+                      <line x1="0" y1="0" x2="-4" y2="-11" stroke="#cbd5e1" stroke-width="2" stroke-linecap="round"/>
+                      <circle cx="-4" cy="-11" r="2.3" fill="#fb923c"/>
+                    </g>
+                    <g id="duckAntR" transform="translate(8, -32)">
+                      <line x1="0" y1="0" x2="4" y2="-11" stroke="#cbd5e1" stroke-width="2" stroke-linecap="round"/>
+                      <circle cx="4" cy="-11" r="2.3" fill="#fb923c"/>
+                    </g>
+                    <!-- Head Dome (B-Duck Round Style + Open Duck proportions) -->
+                    <ellipse cx="0" cy="-20" rx="17" ry="15" fill="#fde047" stroke="#eab308" stroke-width="1.4"/>
+                    <!-- Optional Eye Projector Beam -->
+                    <polygon id="projBeam" points="-6,-22 -24,-34 -24,-10" fill="rgba(56,189,248,0.28)" opacity="0"/>
+                    <polygon id="projBeamR" points="6,-22 24,-34 24,-10" fill="rgba(56,189,248,0.28)" opacity="0"/>
+                    <!-- Cute B-Duck Eyes -->
+                    <circle cx="-6.8" cy="-22.5" r="3" fill="#0f172a"/>
+                    <circle cx="6.8" cy="-22.5" r="3" fill="#0f172a"/>
+                    <circle cx="-5.8" cy="-23.5" r="1.05" fill="#fff"/>
+                    <circle cx="7.8" cy="-23.5" r="1.05" fill="#fff"/>
+                    <!-- Cheek Blush -->
+                    <ellipse cx="-11.5" cy="-18" rx="2.4" ry="1.4" fill="#fb7185" opacity="0.55"/>
+                    <ellipse cx="11.5" cy="-18" rx="2.4" ry="1.4" fill="#fb7185" opacity="0.55"/>
+                    <!-- Orange Flat Duck Beak -->
+                    <ellipse id="duckBeak" cx="0" cy="-14.5" rx="9.5" ry="4.3" fill="#fb923c" stroke="#c2410c" stroke-width="1"/>
+                  </g>
+                </g>
+              </svg>
+            </div>
+            <div class="metrics-grid">
+              <div class="metric-item"><span>高 z</span><strong id="mZ">0.164m</strong></div>
+              <div class="metric-item"><span>正 u</span><strong id="mU">+1.00</strong></div>
+              <div class="metric-item"><span>俯仰</span><strong id="mPitch">0.0°</strong></div>
+              <div class="metric-item"><span>横滚</span><strong id="mRoll">0.0°</strong></div>
+            </div>
+          </div>
+
+          <div>
+            <div class="section-label">
+              <span>速度挡位限制</span>
+              <span class="mono" id="curveLabel">柔和指数曲线</span>
+            </div>
+            <div class="gear-row" role="group" aria-label="速度挡位">
+              <button type="button" class="gear-btn" data-gear="0.50">50% 学步</button>
+              <button type="button" class="gear-btn selected" data-gear="0.75">75% 日常</button>
+              <button type="button" class="gear-btn" data-gear="1.00">100% 全速</button>
+            </div>
+          </div>
+
+          <div class="ctrl-grid">
+            <button type="button" id="sprintBtn" class="sprint-btn">⚡ LB 冲刺</button>
+            <button type="button" id="headBtn" class="head-btn">🐤 Y 头部</button>
+            <button type="button" id="projBtn">🔦 X 投影</button>
+            <button type="button" id="soundBtn">🔊 B 音效</button>
+            <button type="button" id="freqDownBtn">步频 -</button>
+            <button type="button" id="freqUpBtn">步频 +</button>
+          </div>
+        </div>
+
+        <div class="deck-pane" id="paneTune">
+          <div>
+            <div class="section-label">
+              <span>步频偏移：<strong class="mono" id="freqVal">0.00</strong></span>
+              <span>曲线：<button type="button" id="curveToggleBtn" style="min-block-size:24px;min-inline-size:48px;padding:0 6px;font-size:10px;">切换</button></span>
+            </div>
+            <div class="slider-row">
+              <span>左天线</span>
+              <input type="range" id="ltSlider" min="0" max="1" step="0.02" value="0" aria-label="左天线位置">
+              <span class="mono" id="ltVal">0.00</span>
+            </div>
+            <div class="slider-row">
+              <span>右天线</span>
+              <input type="range" id="rtSlider" min="0" max="1" step="0.02" value="0" aria-label="右天线位置">
+              <span class="mono" id="rtVal">0.00</span>
+            </div>
+            <div class="slider-row">
+              <span>液态透视</span>
+              <input type="range" id="bgOpacitySlider" min="0.15" max="1.00" step="0.05" value="0.72" aria-label="液态玻璃与背景鸭子通透度">
+              <span class="mono" id="bgOpacityVal">72%</span>
+            </div>
+          </div>
+
+          <div class="preview-banner" id="previewControls">
+            <button type="button" class="warn-btn" id="simFallBtn">💥 模拟摔倒</button>
+            <button type="button" id="simCenterBtn">🧭 状态重置</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Stick: Turn (wz) or Head Roll/Neck -->
+      <section class="pad-panel" id="rightPadPanel" aria-label="右侧转向摇杆区">
+        <div class="pad-header">
+          <span class="pad-title" id="rightPadTitle">YAW · 原地 / 行进转向</span>
+          <span class="pad-readout mono" id="rightReadout">wz +0.00 rad/s</span>
+        </div>
+
+        <div class="pad-meters">
+          <div class="meter-row">
+            <span id="wzMeterLabel">转向 WZ</span>
+            <div class="meter-track"><div class="meter-center-tick"></div><div class="meter-fill" id="wzFill"></div></div>
+            <span class="mono" id="wzPct">0%</span>
+          </div>
+          <div class="meter-row">
+            <span>姿态保护</span>
+            <div class="meter-track"><div class="meter-fill" style="left:0;width:100%;background:var(--emerald);opacity:0.55;"></div></div>
+            <span class="mono">50Hz</span>
+          </div>
+        </div>
+
+        <div class="stick-stage">
+          <svg class="stick-compass" viewBox="0 0 220 220" aria-hidden="true">
+            <circle cx="110" cy="110" r="103" fill="none" stroke="currentColor" stroke-opacity="0.24" stroke-width="1" stroke-dasharray="3 6"/>
+            <text x="110" y="23" text-anchor="middle" font-size="8.5" font-weight="700" fill="currentColor" opacity="0.55">抬头 UP</text>
+            <text x="110" y="203" text-anchor="middle" font-size="8.5" font-weight="700" fill="currentColor" opacity="0.55">低头 DN</text>
+            <text x="15" y="113" text-anchor="start" font-size="8.5" font-weight="700" fill="currentColor" opacity="0.65">↺ 左</text>
+            <text x="205" y="113" text-anchor="end" font-size="8.5" font-weight="700" fill="currentColor" opacity="0.65">右 ↻</text>
+          </svg>
+          <div class="stick-base" id="rightStick">
+            <div class="stick-axis-x"></div>
+            <div class="stick-axis-y"></div>
+            <div class="stick-knob" id="rightKnob">
+              <!-- B-Duck Silhouette Head Emblem -->
+              <svg viewBox="0 0 36 36" aria-hidden="true">
+                <circle cx="18" cy="17" r="9.5" fill="#7c2d12" opacity="0.22"/>
+                <circle cx="14.2" cy="15.2" r="2" fill="#7c2d12" opacity="0.88"/>
+                <circle cx="21.8" cy="15.2" r="2" fill="#7c2d12" opacity="0.88"/>
+                <ellipse cx="18" cy="20.5" rx="6" ry="2.8" fill="#ea580c" stroke="#7c2d12" stroke-width="0.9"/>
+              </svg>
+            </div>
+          </div>
+        </div>
+
+        <div class="pad-footer-badge">
+          <span style="display:inline-flex;align-items:center;gap:5px;">
+            <svg width="16" height="16" viewBox="0 0 40 40" aria-hidden="true">
+              <circle cx="20" cy="20" r="14" fill="#facc15"/>
+              <circle cx="15" cy="17.5" r="2.2" fill="#0f172a"/>
+              <circle cx="25" cy="17.5" r="2.2" fill="#0f172a"/>
+              <ellipse cx="20" cy="24" rx="6.5" ry="3.2" fill="#fb923c"/>
+            </svg>
+            <span>倾斜 &gt;45° 自动切起立保护</span>
+          </span>
+          <span class="mono" id="rightModeTag">WALK</span>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Portrait Orientation Helper -->
+  <div class="portrait-overlay" id="portraitOverlay">
+    <div style="font-size: 40px;" aria-hidden="true">📱↻</div>
+    <h2 style="margin: 0; font-size: 18px; text-wrap: balance;">建议横屏握持手机操作</h2>
+    <p style="margin: 0; max-width: 280px; color: var(--muted); font-size: 13px; text-wrap: pretty;">
+      横屏状态下左右双摇杆与姿态仪表盘可铺满视野，双拇指并发转向更跟手。
+    </p>
+    <div style="display: flex; gap: 10px;">
+      <button type="button" id="dismissPortraitBtn">仍要竖屏使用</button>
+      <button type="button" class="estop-btn" id="portraitEstopBtn">■ E-STOP</button>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const DEADZONE = 0.08;
+      let useExpoCurve = true;
+      let speedLimit = 0.75;
+      let isPaused = false;
+      let headMode = false;
+      let lbHeld = false;
+      let ltVal = 0.0;
+      let rtVal = 0.0;
+
+      const axis = { lx: 0, ly: 0, rx: 0, ry: 0 };
+      const kbdAxis = { lx: 0, ly: 0, rx: 0 };
+      const activeKeys = new Set();
+
+      const el = (id) => document.getElementById(id);
+      const connDot = el("connDot");
+      const connText = el("connText");
+      const rttPill = el("rttPill");
+      const statePill = el("statePill");
+      const estopBtn = el("estopBtn");
+      const leftReadout = el("leftReadout");
+      const rightReadout = el("rightReadout");
+      const duckBodyGroup = el("duckBodyGroup");
+      const duckHeadGroup = el("duckHeadGroup");
+      const duckLegL = el("duckLegL");
+      const duckLegR = el("duckLegR");
+      const duckAntL = el("duckAntL");
+      const duckAntR = el("duckAntR");
+      const duckShadow = el("duckShadow");
+      const projBeam = el("projBeam");
+      const projBeamR = el("projBeamR");
+      const quackBubble = el("quackBubble");
+      const projBtn = el("projBtn");
+      const mZ = el("mZ");
+      const mU = el("mU");
+      const mPitch = el("mPitch");
+      const mRoll = el("mRoll");
+      const freqVal = el("freqVal");
+      const headBtn = el("headBtn");
+      const sprintBtn = el("sprintBtn");
+      const leftPadPanel = el("leftPadPanel");
+      const rightPadPanel = el("rightPadPanel");
+      const previewControls = el("previewControls");
+
+      function haptic(ms = 12) {
+        if (navigator.vibrate) {
+          try { navigator.vibrate(ms); } catch (_) {}
+        }
+      }
+
+      function shapeAxis(raw) {
+        const mag = Math.abs(raw);
+        if (mag < DEADZONE) return 0.0;
+        const norm = (mag - DEADZONE) / (1.0 - DEADZONE);
+        const curved = useExpoCurve ? (0.45 * norm + 0.55 * norm * norm * norm) : norm;
+        return Math.sign(raw) * Math.min(1.0, curved);
+      }
+
+      // ─────────── Multi-Touch Pointer Joystick Controller ───────────
+      function attachJoystick(panelEl, baseEl, knobEl, onMove) {
+        let pid = null;
+        let centerX = 0;
+        let centerY = 0;
+        let maxR = 70;
+
+        function updateFromPointer(clientX, clientY) {
+          const dx = clientX - centerX;
+          const dy = clientY - centerY;
+          const dist = Math.hypot(dx, dy);
+          const clampedDist = Math.min(dist, maxR);
+          const angle = Math.atan2(dy, dx);
+          const px = clampedDist * Math.cos(angle);
+          const py = clampedDist * Math.sin(angle);
+
+          knobEl.style.transform = `translate3d(${px.toFixed(1)}px, ${py.toFixed(1)}px, 0)`;
+
+          const nx = shapeAxis(px / maxR);
+          const ny = shapeAxis(-py / maxR); // up is positive
+          onMove(nx, ny);
+        }
+
+        function release() {
+          if (pid === null) return;
+          pid = null;
+          baseEl.classList.remove("dragging");
+          knobEl.style.transform = "translate3d(0px, 0px, 0)";
+          onMove(0, 0);
+          scheduleSend(true);
+        }
+
+        panelEl.addEventListener("pointerdown", (e) => {
+          if (pid !== null) return;
+          // Ignore button clicks inside if any
+          if (e.target.closest("button, input")) return;
+          e.preventDefault();
+          pid = e.pointerId;
+          try { panelEl.setPointerCapture(pid); } catch (_) {}
+
+          const rect = baseEl.getBoundingClientRect();
+          centerX = rect.left + rect.width / 2;
+          centerY = rect.top + rect.height / 2;
+          maxR = Math.max(40, rect.width * 0.36);
+
+          baseEl.classList.add("dragging");
+          haptic(10);
+          updateFromPointer(e.clientX, e.clientY);
+          scheduleSend(true);
+        });
+
+        panelEl.addEventListener("pointermove", (e) => {
+          if (e.pointerId !== pid) return;
+          e.preventDefault();
+          updateFromPointer(e.clientX, e.clientY);
+          scheduleSend(false);
+        });
+
+        panelEl.addEventListener("pointerup", (e) => { if (e.pointerId === pid) release(); });
+        panelEl.addEventListener("pointercancel", (e) => { if (e.pointerId === pid) release(); });
+        panelEl.addEventListener("lostpointercapture", () => release());
+
+        return release;
+      }
+
+      function setBiMeter(fillEl, pctEl, normVal) {
+        const clamped = Math.max(-1, Math.min(1, normVal));
+        const halfPct = Math.abs(clamped) * 50;
+        fillEl.style.left = clamped >= 0 ? "50%" : `${(50 - halfPct).toFixed(1)}%`;
+        fillEl.style.width = `${halfPct.toFixed(1)}%`;
+        pctEl.textContent = `${Math.round(clamped * 100)}%`;
+      }
+
+      function refreshStickReadouts() {
+        const lx = Math.abs(axis.lx) > 0.001 ? axis.lx : kbdAxis.lx;
+        const ly = Math.abs(axis.ly) > 0.001 ? axis.ly : kbdAxis.ly;
+        const rx = Math.abs(axis.rx) > 0.001 ? axis.rx : kbdAxis.rx;
+        setBiMeter(el("vxFill"), el("vxPct"), ly * speedLimit);
+        setBiMeter(el("vyFill"), el("vyPct"), -lx * speedLimit);
+        setBiMeter(el("wzFill"), el("wzPct"), -rx * speedLimit);
+        el("leftGearBadge").textContent = `限速 ${Math.round(speedLimit * 100)}%`;
+        if (!headMode) {
+          el("vxMeterLabel").textContent = "前后 VX";
+          el("vyMeterLabel").textContent = "横移 VY";
+          el("wzMeterLabel").textContent = "转向 WZ";
+          const vx = (ly * speedLimit * (ly >= 0 ? 0.30 : 0.25)).toFixed(2);
+          const vy = (-lx * speedLimit * 0.20).toFixed(2);
+          const wz = (-rx * speedLimit * 1.00).toFixed(2);
+          leftReadout.textContent = `vx ${Number(vx) >= 0 ? "+" : ""}${vx} · vy ${Number(vy) >= 0 ? "+" : ""}${vy}`;
+          rightReadout.textContent = `wz ${Number(wz) >= 0 ? "+" : ""}${wz} rad/s`;
+        } else {
+          el("vxMeterLabel").textContent = "抬头 HP";
+          el("vyMeterLabel").textContent = "扭头 HY";
+          el("wzMeterLabel").textContent = "歪头 HR";
+          leftReadout.textContent = `headP ${(ly * 0.5).toFixed(2)} · headY ${(-lx * 0.5).toFixed(2)}`;
+          rightReadout.textContent = `headR ${(-rx * 0.5).toFixed(2)} · neck ${(axis.ry * 0.3).toFixed(2)}`;
+        }
+      }
+
+      const resetLeft = attachJoystick(leftPadPanel, el("leftStick"), el("leftKnob"), (nx, ny) => {
+        axis.lx = nx;
+        axis.ly = ny;
+        refreshStickReadouts();
+      });
+
+      const resetRight = attachJoystick(rightPadPanel, el("rightStick"), el("rightKnob"), (nx, ny) => {
+        axis.rx = nx;
+        axis.ry = ny;
+        refreshStickReadouts();
+      });
+
+      // ─────────── WebSocket Transport + Watchdog Heartbeat ───────────
+      let ws = null;
+      let reconnectTimer = null;
+      let lastSentAt = 0;
+      let rafPending = false;
+      let dirty = false;
+
+      function getCmdPayload() {
+        const lx = Math.abs(axis.lx) > 0.001 ? axis.lx : kbdAxis.lx;
+        const ly = Math.abs(axis.ly) > 0.001 ? axis.ly : kbdAxis.ly;
+        const rx = Math.abs(axis.rx) > 0.001 ? axis.rx : kbdAxis.rx;
+        return {
+          type: "cmd",
+          lx: Number(lx.toFixed(3)),
+          ly: Number(ly.toFixed(3)),
+          rx: Number(rx.toFixed(3)),
+          ry: Number(axis.ry.toFixed(3)),
+          speed_limit: speedLimit,
+          head_mode: headMode,
+          lb: lbHeld,
+          lt: ltVal,
+          rt: rtVal,
+          ts: performance.now(),
+        };
+      }
+
+      function sendRaw(obj) {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify(obj));
+          lastSentAt = performance.now();
+        }
+      }
+
+      function scheduleSend(immediate) {
+        dirty = true;
+        if (immediate) {
+          dirty = false;
+          sendRaw(getCmdPayload());
+          return;
+        }
+        if (rafPending) return;
+        rafPending = true;
+        requestAnimationFrame(() => {
+          rafPending = false;
+          const now = performance.now();
+          if (dirty && now - lastSentAt >= 33) { // ~30 Hz cap
+            dirty = false;
+            sendRaw(getCmdPayload());
+          }
+        });
+      }
+
+      function emergencyStopZero() {
+        activeKeys.clear();
+        kbdAxis.lx = kbdAxis.ly = kbdAxis.rx = 0;
+        axis.lx = axis.ly = axis.rx = axis.ry = 0;
+        lbHeld = false;
+        sprintBtn.classList.remove("is-active");
+        resetLeft();
+        resetRight();
+        refreshStickReadouts();
+        sendRaw({ type: "cmd", lx: 0, ly: 0, rx: 0, ry: 0, speed_limit: speedLimit, lb: false, lt: ltVal, rt: rtVal, ts: performance.now() });
+      }
+
+      function setPausedUI(paused) {
+        isPaused = paused;
+        estopBtn.classList.toggle("is-paused", paused);
+        estopBtn.textContent = paused ? "▶ 恢复控制" : "■ E-STOP 暂停";
+      }
+
+      function setHeadModeUI(on) {
+        headMode = on;
+        headBtn.classList.toggle("is-active", on);
+        leftPadPanel.classList.toggle("head-mode", on);
+        rightPadPanel.classList.toggle("head-mode", on);
+        el("leftPadTitle").textContent = on ? "HEAD · 抬头/低头 & 扭头" : "MOVE · 前后 / 横移";
+        el("rightPadTitle").textContent = on ? "NECK · 歪头 Roll / 俯仰" : "YAW · 原地 / 行进转向";
+        refreshStickReadouts();
+      }
+
+      function connectWS() {
+        if (reconnectTimer) clearTimeout(reconnectTimer);
+        const proto = location.protocol === "https:" ? "wss:" : "ws:";
+        ws = new WebSocket(`${proto}//${location.host}/ws`);
+
+        ws.onopen = () => {
+          connDot.classList.add("online");
+          connText.textContent = "已连接";
+          sendRaw({ type: "ping", ts: performance.now() });
+          scheduleSend(true);
+        };
+
+        ws.onmessage = (ev) => {
+          let msg;
+          try { msg = JSON.parse(ev.data); } catch (_) { return; }
+          if (msg.type === "ack" || msg.type === "pong") {
+            const rtt = Math.max(0, performance.now() - Number(msg.ts || 0));
+            rttPill.textContent = `RTT ${rtt.toFixed(0)} ms`;
+            return;
+          }
+          if (msg.type === "telemetry") {
+            const st = msg.paused ? "PAUSED" : (msg.state || "WALK");
+            statePill.dataset.state = st;
+            statePill.textContent = msg.watchdog_tripped ? `${st} · 保护归零` : st;
+            el("rightModeTag").textContent = st;
+            setPausedUI(Boolean(msg.paused));
+            if (typeof msg.head_mode === "boolean" && msg.head_mode !== headMode) {
+              setHeadModeUI(msg.head_mode);
+            }
+            mZ.textContent = `${Number(msg.z ?? 0.164).toFixed(3)}m`;
+            const u = Number(msg.u ?? 1.0);
+            mU.textContent = `${u >= 0 ? "+" : ""}${u.toFixed(2)}`;
+            const pitch = Number(msg.pitch_deg ?? 0);
+            const roll = Number(msg.roll_deg ?? 0);
+            mPitch.textContent = `${pitch.toFixed(1)}°`;
+            mRoll.textContent = `${roll.toFixed(1)}°`;
+
+            // Drive live Open Duck Mini V2 x B-Duck SVG Digital Twin
+            const zVal = Number(msg.z ?? 0.164);
+            const sinkPx = Math.max(0, (0.164 - zVal) * 95);
+            const gaitWave = (st === "WALK" && (Math.abs(axis.lx) + Math.abs(axis.ly) + Math.abs(axis.rx) + Math.abs(kbdAxis.lx) + Math.abs(kbdAxis.ly) + Math.abs(kbdAxis.rx)) > 0.05)
+              ? Math.sin(performance.now() * (lbHeld ? 0.022 : 0.015)) * 4.5
+              : 0;
+            const visualTilt = Math.max(-85, Math.min(85, roll + pitch * 0.45));
+            duckBodyGroup.setAttribute("transform", `translate(50, ${(79 + sinkPx * 0.35).toFixed(1)}) rotate(${visualTilt.toFixed(1)}, 0, -18)`);
+            duckLegL.setAttribute("transform", `translate(0, ${(-Math.max(0, gaitWave)).toFixed(1)})`);
+            duckLegR.setAttribute("transform", `translate(0, ${(-Math.max(0, -gaitWave)).toFixed(1)})`);
+            const headShiftX = headMode ? (-axis.lx * 5.0) : (-axis.rx * 2.5);
+            const headRot = headMode ? (-axis.rx * 18.0) : (pitch * 0.15);
+            duckHeadGroup.setAttribute("transform", `translate(${headShiftX.toFixed(1)}, -37) rotate(${headRot.toFixed(1)})`);
+            duckAntL.setAttribute("transform", `translate(-8, -32) rotate(${(-ltVal * 42).toFixed(1)})`);
+            duckAntR.setAttribute("transform", `translate(8, -32) rotate(${(rtVal * 42).toFixed(1)})`);
+            duckShadow.setAttribute("rx", `${Math.max(12, 22 - sinkPx * 0.3).toFixed(1)}`);
+
+            const projOn = Boolean(msg.projector);
+            projBtn.classList.toggle("is-active", projOn);
+            projBeam.setAttribute("opacity", projOn ? "1" : "0");
+            projBeamR.setAttribute("opacity", projOn ? "1" : "0");
+
+            freqVal.textContent = Number(msg.freq_offset ?? 0).toFixed(2);
+            previewControls.classList.toggle("visible", Boolean(msg.preview_mode));
+          }
+        };
+
+        ws.onclose = () => {
+          connDot.classList.remove("online");
+          connText.textContent = "已断开 · 重连中";
+          rttPill.textContent = "RTT -- ms";
+          reconnectTimer = setTimeout(connectWS, 800);
+        };
+        ws.onerror = () => ws.close();
+      }
+
+      // Heartbeat keeps watchdog alive every 150 ms while idle
+      setInterval(() => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          sendRaw(getCmdPayload());
+        }
+      }, 150);
+
+      // Deadman safety on tab switch / window blur
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) emergencyStopZero();
+      });
+      window.addEventListener("blur", emergencyStopZero);
+
+      // ─────────── Buttons & Sliders Wiring ───────────
+      function triggerEstop() {
+        haptic(28);
+        emergencyStopZero();
+        sendRaw({ type: "btn", name: "estop", action: "tap" });
+      }
+      estopBtn.addEventListener("click", triggerEstop);
+      el("portraitEstopBtn").addEventListener("click", triggerEstop);
+
+      const THEMES = [
+        { id: "bduck", label: "🎨 黑金萌鸭" },
+        { id: "sunny", label: "☀️ 小黄鸭日间" },
+        { id: "cyber", label: "⚡ 赛博机甲" },
+      ];
+      let themeIdx = 0;
+      const savedTheme = (() => { try { return localStorage.getItem("duck_ui_theme"); } catch (_) { return null; } })();
+      if (savedTheme) {
+        const found = THEMES.findIndex((t) => t.id === savedTheme);
+        if (found >= 0) themeIdx = found;
+      }
+      function applyTheme(idx) {
+        themeIdx = idx % THEMES.length;
+        const t = THEMES[themeIdx];
+        document.body.dataset.theme = t.id;
+        el("themeBtn").textContent = t.label;
+        try { localStorage.setItem("duck_ui_theme", t.id); } catch (_) {}
+      }
+      applyTheme(themeIdx);
+      el("themeBtn").addEventListener("click", () => { haptic(12); applyTheme(themeIdx + 1); });
+
+      el("fsBtn").addEventListener("click", async () => {
+        haptic(10);
+        try {
+          if (!document.fullscreenElement) {
+            await document.documentElement.requestFullscreen();
+          } else {
+            await document.exitFullscreen();
+          }
+        } catch (_) {}
+      });
+
+      document.querySelectorAll(".gear-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          haptic(12);
+          speedLimit = Number(btn.dataset.gear);
+          document.querySelectorAll(".gear-btn").forEach((b) => b.classList.toggle("selected", b === btn));
+          refreshStickReadouts();
+          scheduleSend(true);
+        });
+      });
+
+      sprintBtn.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        haptic(14);
+        lbHeld = true;
+        sprintBtn.classList.add("is-active");
+        sendRaw({ type: "btn", name: "LB", action: "down" });
+      });
+      const releaseSprint = () => {
+        if (!lbHeld) return;
+        lbHeld = false;
+        sprintBtn.classList.remove("is-active");
+        sendRaw({ type: "btn", name: "LB", action: "up" });
+      };
+      sprintBtn.addEventListener("pointerup", releaseSprint);
+      sprintBtn.addEventListener("pointercancel", releaseSprint);
+
+      headBtn.addEventListener("click", () => {
+        haptic(14);
+        setHeadModeUI(!headMode);
+        sendRaw({ type: "btn", name: "Y", action: "tap" });
+      });
+      el("projBtn").addEventListener("click", () => {
+        haptic(10);
+        const nextOn = !projBtn.classList.contains("is-active");
+        projBtn.classList.toggle("is-active", nextOn);
+        projBeam.setAttribute("opacity", nextOn ? "1" : "0");
+        projBeamR.setAttribute("opacity", nextOn ? "1" : "0");
+        sendRaw({ type: "btn", name: "X", action: "tap" });
+      });
+      let quackTimer = null;
+      el("soundBtn").addEventListener("click", () => {
+        haptic(16);
+        quackBubble.classList.add("show");
+        if (quackTimer) clearTimeout(quackTimer);
+        quackTimer = setTimeout(() => quackBubble.classList.remove("show"), 950);
+        sendRaw({ type: "btn", name: "B", action: "tap" });
+      });
+      el("freqDownBtn").addEventListener("click", () => { haptic(10); sendRaw({ type: "btn", name: "dpad_down", action: "tap" }); });
+      el("freqUpBtn").addEventListener("click", () => { haptic(10); sendRaw({ type: "btn", name: "dpad_up", action: "tap" }); });
+
+      el("curveToggleBtn").addEventListener("click", () => {
+        useExpoCurve = !useExpoCurve;
+        el("curveLabel").textContent = useExpoCurve ? "柔和指数曲线" : "线性响应";
+      });
+
+      const bgOpacitySlider = el("bgOpacitySlider");
+      const bgOpacityVal = el("bgOpacityVal");
+      function applyBgOpacity(val) {
+        const clamped = Math.max(0.15, Math.min(1.0, Number(val) || 0.72));
+        // Higher slider value: clearer background duck + lighter liquid-glass blur for crystal refraction
+        const blurPx = Math.max(4, Math.round(22 - clamped * 14));
+        document.documentElement.style.setProperty("--duck-bg-opacity", clamped.toFixed(2));
+        document.documentElement.style.setProperty("--glass-blur", `${blurPx}px`);
+        bgOpacitySlider.value = clamped.toFixed(2);
+        bgOpacityVal.textContent = `${Math.round(clamped * 100)}%`;
+        try { localStorage.setItem("duck_bg_opacity", clamped.toFixed(2)); } catch (_) {}
+      }
+      const savedOpacity = (() => { try { return localStorage.getItem("duck_bg_opacity"); } catch (_) { return null; } })();
+      applyBgOpacity(savedOpacity !== null ? savedOpacity : 0.72);
+      bgOpacitySlider.addEventListener("input", (e) => applyBgOpacity(e.target.value));
+
+      el("ltSlider").addEventListener("input", (e) => {
+        ltVal = Number(e.target.value);
+        el("ltVal").textContent = ltVal.toFixed(2);
+        scheduleSend(false);
+      });
+      el("rtSlider").addEventListener("input", (e) => {
+        rtVal = Number(e.target.value);
+        el("rtVal").textContent = rtVal.toFixed(2);
+        scheduleSend(false);
+      });
+
+      el("simFallBtn").addEventListener("click", () => { haptic(24); sendRaw({ type: "btn", name: "sim_fall", action: "tap" }); });
+      el("simCenterBtn").addEventListener("click", () => { haptic(12); sendRaw({ type: "btn", name: "sim_stand", action: "tap" }); });
+      el("dismissPortraitBtn").addEventListener("click", () => el("portraitOverlay").classList.add("dismissed"));
+
+      // Compact mobile landscape center deck sub-tabs
+      const tabCtrlBtn = el("tabCtrlBtn");
+      const tabTuneBtn = el("tabTuneBtn");
+      const paneCtrl = el("paneCtrl");
+      const paneTune = el("paneTune");
+      function setDeckTab(which) {
+        const isCtrl = which === "ctrl";
+        tabCtrlBtn.classList.toggle("active", isCtrl);
+        tabTuneBtn.classList.toggle("active", !isCtrl);
+        paneCtrl.classList.toggle("active", isCtrl);
+        paneTune.classList.toggle("active", !isCtrl);
+      }
+      tabCtrlBtn.addEventListener("click", () => { haptic(10); setDeckTab("ctrl"); });
+      tabTuneBtn.addEventListener("click", () => { haptic(10); setDeckTab("tune"); });
+
+      // Desktop keyboard support for fast PC preview testing
+      function updateKbdAxis() {
+        const up = activeKeys.has("KeyW") || activeKeys.has("ArrowUp");
+        const down = activeKeys.has("KeyS") || activeKeys.has("ArrowDown");
+        const left = activeKeys.has("KeyA");
+        const right = activeKeys.has("KeyD");
+        const yawL = activeKeys.has("ArrowLeft") || activeKeys.has("KeyQ");
+        const yawR = activeKeys.has("ArrowRight") || activeKeys.has("KeyE");
+        kbdAxis.ly = (up ? 1 : 0) - (down ? 1 : 0);
+        kbdAxis.lx = (right ? 1 : 0) - (left ? 1 : 0);
+        kbdAxis.rx = (yawR ? 1 : 0) - (yawL ? 1 : 0);
+        refreshStickReadouts();
+        scheduleSend(true);
+      }
+      window.addEventListener("keydown", (e) => {
+        if (e.code === "Space") { e.preventDefault(); triggerEstop(); return; }
+        if (["KeyW","KeyA","KeyS","KeyD","KeyQ","KeyE","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(e.code)) {
+          if (!activeKeys.has(e.code)) { activeKeys.add(e.code); updateKbdAxis(); }
+        }
+      });
+      window.addEventListener("keyup", (e) => {
+        if (activeKeys.delete(e.code)) updateKbdAxis();
+      });
+
+      connectWS();
+    })();
+  </script>
+</body>
+</html>
