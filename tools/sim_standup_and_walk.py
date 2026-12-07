@@ -8,6 +8,10 @@ State Machine (50 Hz control loop):
                 hard joint-limit clamp + slew=0.1048 rad/tick + delay_ticks action lag
       * 101-D : legacy imitation walk policy (policy_23347200.onnx), action_scale=0.25, slew=0.1048 rad/tick
       -> triggers STANDUP when projected_gravity[2] > -0.70 (tilt > ~45 deg) or z < 0.11m for 3 ticks.
+  - Scripted head (51-D WALK only, standing only): step(head_cmd=[neck_pitch, head_pitch, head_yaw,
+      head_roll]) feeds zeros in the 12 head observation dims (the policy only ever saw the head at
+      HOME) and replaces its head action with the rate-limited target (HEAD_SLEW, clipped to
+      HEAD_SOFT_*). Velocity commands are forced to zero until the head is back at HOME.
   - STANDUP (policy_openduck_v12d_l4.onnx, 51-D obs, action_scale=1.0, slew=0.075 rad/tick + jnt clamp)
       -> triggers WALK once projected_gravity[2] < -0.93, z > 0.145m, |gyro_xy| < 0.8 rad/s for 25 ticks (0.5s).
 
@@ -24,6 +28,7 @@ import pickle
 import sys
 import time
 from pathlib import Path
+from typing import Optional
 import numpy as np
 import mujoco
 import onnxruntime as ort
@@ -81,6 +86,20 @@ class DualPolicyDuckController:
     # model_4191 (the previous default) uses the same factor.
     # Re-measure with turn_rate_curve.py whenever DEFAULT_WALK_ONNX changes.
     YAW_CMD_SCALE = 0.95
+    # Scripted head while standing (51-D omni policy only): action/observation dims 5..8 =
+    # neck_pitch, head_pitch, head_yaw, head_roll. head_cmd targets are absolute joint angles in rad.
+    HEAD = slice(5, 9)
+    # Head speed limits. 1.5 rad/s covers yaw, roll and looking down. A neck tilted back shifts the
+    # CoM up to 27 mm behind the stance centre, and returning two or more other axes from there at
+    # 1.5 rad/s drops the duck (head_stand_test.py), so every axis slows to 0.75 rad/s while the
+    # neck is commanded past 0.30 rad and until its command is back below 0.05 rad.
+    HEAD_SLEW = 0.03
+    HEAD_SLEW_SLOW = 0.015
+    HEAD_NECK_BACK = 0.30
+    HEAD_NECK_HOME = 0.05
+    # Software limits inside the joint limits; 2.5 rad yaw leaves >= 12 deg to the +/-2.79 rad stop.
+    HEAD_SOFT_LO = np.array([-0.34, -0.78, -2.50, -0.50])
+    HEAD_SOFT_HI = np.array([1.10, 0.30, 2.50, 0.50])
 
     def __init__(
         self,
@@ -146,6 +165,10 @@ class DualPolicyDuckController:
         self.imitation_phase = np.zeros(2, dtype=np.float32)
         self.walk_hist = []
         self.heading_target = None
+        # Scripted head: the limiter's memory starts from the target currently applied to the head,
+        # so entering WALK never steps the head from a stale position.
+        self.head_cmd = self.prev_target[self.HEAD].copy()
+        self.head_active = False
         self.fall_ticks = 0
         self.stable_ticks = 0
         self.standup_ticks = 0
@@ -241,7 +264,34 @@ class DualPolicyDuckController:
                 c2 = True
         return np.array([float(c1), float(c2)], dtype=np.float32)
 
-    def step(self, vx: float = 0.15, vy: float = 0.0, wz: float = 0.0, standup_only: bool = False) -> str:
+    def _script_head(self, head_cmd) -> Optional[np.ndarray]:
+        """Rate-limited scripted head target, or None when the policy drives the head itself.
+
+        Passing a target latches head control on (the limiter picks up from the target currently
+        applied to the head). It stays on after the target is released (None) until the head has
+        ramped back to HOME, so leaving head mode never snaps the head back at the pipeline's full
+        slew. The limiter tracks its own previous command: ``prev_target`` is the command applied one
+        tick ago (two ticks old under ``delay_ticks``), and limiting against it halves the head speed.
+        """
+        if head_cmd is not None and not self.head_active:
+            self.head_active = True
+            self.head_cmd = self.prev_target[self.HEAD].copy()
+        if not self.head_active:
+            return None
+        head = self.HEAD
+        want = np.zeros(4) if head_cmd is None else np.asarray(head_cmd, dtype=np.float64)
+        want = np.clip(want, np.maximum(self.j_lo[head], self.HEAD_SOFT_LO),
+                       np.minimum(self.j_hi[head], self.HEAD_SOFT_HI))
+        slew = self.HEAD_SLEW_SLOW if (want[0] > self.HEAD_NECK_BACK or self.head_cmd[0] > self.HEAD_NECK_HOME) \
+            else self.HEAD_SLEW
+        self.head_cmd = np.clip(want, self.head_cmd - slew, self.head_cmd + slew)
+        if head_cmd is None and np.all(np.abs(self.head_cmd - self.default_ctrl[head]) < 1e-3):
+            self.head_active = False
+            return None
+        return self.head_cmd
+
+    def step(self, vx: float = 0.15, vy: float = 0.0, wz: float = 0.0, standup_only: bool = False,
+             head_cmd: Optional[np.ndarray] = None) -> str:
         gyro = self.data.sensordata[self.gyro_adr : self.gyro_adr + 3].astype(np.float32)
         pg = self._projected_gravity()
         z = float(self.data.qpos[2])
@@ -259,6 +309,7 @@ class DualPolicyDuckController:
                 self.stable_ticks = 0
                 self.standup_ticks = 0
                 self.flip_attempts = 0
+                self.head_active = False  # the stand-up policy drives all 14 joints
         elif self.state == "FLIP":
             if (self.flip_wp_idx > 0 or self.flip_wp_tick > 2) and self._is_prone_ready(pg):
                 self.state = "STANDUP"
@@ -283,6 +334,8 @@ class DualPolicyDuckController:
                 self.walk_motor_targets = self.prev_target.copy()
                 self.fall_ticks = 0
                 self.flip_attempts = 0
+                self.head_cmd = self.prev_target[self.HEAD].copy()
+                self.head_active = False
             else:
                 self.standup_ticks += 1
                 if (
@@ -328,18 +381,33 @@ class DualPolicyDuckController:
             tgt = np.clip(raw_tgt, self.prev_target - self.STANDUP_SLEW, self.prev_target + self.STANDUP_SLEW)
             tgt = np.clip(tgt, self.j_lo, self.j_hi)
         elif self.walk_is_velocity:
+            # Scripted head: the policy only ever saw the head at HOME, so hide it (zeros in the 12
+            # head observation dims) and overwrite its head action with the rate-limited target.
+            head_tgt = self._script_head(head_cmd)
+            if head_tgt is not None:
+                vx = vy = wz = 0.0  # head control is standing-only
             # Same obs layout as the standup policy with the twist command filled in.
             cmd = np.clip(np.array([vx, vy, self._heading_hold(wz)], dtype=np.float32),
                           self.WALK_CMD_LO, self.WALK_CMD_HI)
+            if head_tgt is not None:
+                # q / qd are fancy-indexed copies; last_act is the policy's, so copy that one.
+                q[self.HEAD] = 0.0
+                qd[self.HEAD] = 0.0
+                last_act = self.last_act.copy()
+                last_act[self.HEAD] = 0.0
+            else:
+                last_act = self.last_act
             obs = np.concatenate([
                 gyro,
                 pg,
                 q - self.default_ctrl.astype(np.float32),
                 qd,
-                self.last_act,
+                last_act,
                 cmd,
             ]).astype(np.float32).reshape(1, -1)
             act = self.walk_sess.run(None, {self.walk_in: obs})[0][0].astype(np.float32)
+            if head_tgt is not None:
+                act[self.HEAD] = head_tgt - self.default_ctrl[self.HEAD]
             self.last_act = act.copy()
             self.walk_hist.append(act)
             ea = self.walk_hist[-1 - self.delay_ticks] if len(self.walk_hist) > self.delay_ticks else self.walk_hist[0]
@@ -504,6 +572,7 @@ def main():
             for ip in get_lan_ips():
                 print(f"  手机扫码/访问 : http://{ip}:{web.port}")
             print("  提示: 手机横屏推动左/右摇杆即可实时操控 3D 鸭子；点「模拟摔倒」测试自动爬起！")
+            print("        点「Y 头部」切换到站姿动头（偏航 ±2.5 rad），再点一次回到行走")
             print("=" * 64, flush=True)
             if args.web_open:
                 import webbrowser
@@ -540,6 +609,7 @@ def main():
                                 vy=float(cmds[1]),
                                 wz=float(cmds[2]),
                                 standup_only=args.standup_only,
+                                head_cmd=(cmds[3:7].astype(np.float64) if web.head_control_mode else None),
                             )
                         w, x, y, zq = ctrl.data.qpos[3:7]
                         roll_deg = float(np.degrees(np.arctan2(2.0 * (w * x + y * zq), 1.0 - 2.0 * (x * x + y * y))))

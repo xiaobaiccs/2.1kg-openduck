@@ -1414,8 +1414,9 @@
           el("vxMeterLabel").textContent = "抬头 HP";
           el("vyMeterLabel").textContent = "扭头 HY";
           el("wzMeterLabel").textContent = "歪头 HR";
-          leftReadout.textContent = `headP ${(ly * 0.5).toFixed(2)} · headY ${(-lx * 0.5).toFixed(2)}`;
-          rightReadout.textContent = `headR ${(-rx * 0.5).toFixed(2)} · neck ${(axis.ry * 0.3).toFixed(2)}`;
+          // Same asymmetric mapping as web_controller.py (absolute joint targets in rad).
+          leftReadout.textContent = `headP ${(ly * (ly >= 0 ? 0.30 : 0.78)).toFixed(2)} · headY ${(-lx * 2.50).toFixed(2)}`;
+          rightReadout.textContent = `headR ${(-rx * 0.5).toFixed(2)} · neck ${(axis.ry * (axis.ry >= 0 ? 0.55 : 0.17)).toFixed(2)}`;
         }
       }
 

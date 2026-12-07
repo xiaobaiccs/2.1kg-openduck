@@ -30,9 +30,11 @@ X_RANGE = (-0.25, 0.30)
 Y_RANGE = (-0.20, 0.20)
 YAW_RANGE = (-1.00, 1.00)
 
+# Head targets are absolute joint angles in rad, sent while standing only (velocities are zeroed
+# in head mode). Yaw +/-2.5 rad keeps >= 12 deg to the +/-2.79 rad mechanical stop.
 NECK_PITCH_RANGE = (-0.34, 1.10)
 HEAD_PITCH_RANGE = (-0.78, 0.30)
-HEAD_YAW_RANGE = (-0.50, 0.50)
+HEAD_YAW_RANGE = (-2.50, 2.50)
 HEAD_ROLL_RANGE = (-0.50, 0.50)
 
 _WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
