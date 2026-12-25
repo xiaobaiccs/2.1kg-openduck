@@ -573,16 +573,43 @@ def main():
                 print(f"  手机扫码/访问 : http://{ip}:{web.port}")
             print("  提示: 手机横屏推动左/右摇杆即可实时操控 3D 鸭子；点「模拟摔倒」测试自动爬起！")
             print("        点「Y 头部」切换到站姿动头（偏航 ±2.5 rad），再点一次回到行走")
+            print("        点「🔊 B 音效」随机播放魔性鸭叫（可在「天线·透视」切手机/电脑/双端响）")
             print("=" * 64, flush=True)
             if args.web_open:
                 import webbrowser
                 webbrowser.open(f"http://127.0.0.1:{web.port}")
+
+            pc_sounds: dict = {}
+            try:
+                import pygame
+                pygame.mixer.init(frequency=44100, size=-16, channels=1, buffer=512)
+                for sdir in web.sound_dirs:
+                    for wav in sorted(sdir.glob("*.wav")):
+                        if wav.name not in pc_sounds:
+                            pc_sounds[wav.name] = pygame.mixer.Sound(str(wav))
+                print(f"[Audio] PC 端已就绪，预加载 {len(pc_sounds)} 条音效", flush=True)
+            except Exception as exc:
+                print(f"[Audio] PC 端音频未启用（不影响手机端发声）: {exc}", flush=True)
+
+            def _play_pc_clip(name: str) -> None:
+                snd = pc_sounds.get(name)
+                if snd is not None:
+                    try:
+                        snd.play()
+                    except Exception:
+                        pass
+        else:
+            def _play_pc_clip(name: str) -> None:
+                del name
 
         if args.supine_start:
             ctrl.reset_prone(pitch_deg=-90.0, roll_deg=0.0, tuck=0.5)
         elif args.prone_start or args.standup_only:
             ctrl.reset_prone()
         print("MuJoCo Viewer 已启动！提示：按住 Ctrl + 鼠标右键拖动鸭子可施加强力推倒，松手看它自动爬起！")
+        prev_sim_state = ctrl.state
+        last_fall_sfx_t = -10.0
+        last_stand_sfx_t = -10.0
         try:
             with mujoco.viewer.launch_passive(ctrl.model, ctrl.data) as v:
                 while v.is_running():
@@ -598,6 +625,9 @@ def main():
                             ctrl.data.qvel[0] += 1.25
                             ctrl.data.qvel[1] += 0.25
                             ctrl.data.qvel[4] += 4.5
+                            if t0 - last_fall_sfx_t > 1.8:
+                                last_fall_sfx_t = t0
+                                web.trigger_action_sound("fall")
                             print("[Web] 触发推倒测试冲量！", flush=True)
                         if "sim_stand" in actions:
                             paused = False
@@ -611,6 +641,17 @@ def main():
                                 standup_only=args.standup_only,
                                 head_cmd=(cmds[3:7].astype(np.float64) if web.head_control_mode else None),
                             )
+                            if prev_sim_state == "WALK" and ctrl.state in ("STANDUP", "FLIP"):
+                                if t0 - last_fall_sfx_t > 1.8:
+                                    last_fall_sfx_t = t0
+                                    web.trigger_action_sound("fall")
+                            elif prev_sim_state in ("STANDUP", "FLIP") and ctrl.state == "WALK":
+                                if t0 - last_stand_sfx_t > 1.5:
+                                    last_stand_sfx_t = t0
+                                    web.trigger_action_sound("standup")
+                            prev_sim_state = ctrl.state
+                        for wav_name in web.pop_pending_pc_sounds():
+                            _play_pc_clip(wav_name)
                         w, x, y, zq = ctrl.data.qpos[3:7]
                         roll_deg = float(np.degrees(np.arctan2(2.0 * (w * x + y * zq), 1.0 - 2.0 * (x * x + y * y))))
                         pitch_deg = float(np.degrees(np.arcsin(np.clip(2.0 * (w * y - zq * x), -1.0, 1.0))))

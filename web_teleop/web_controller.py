@@ -14,12 +14,14 @@ import asyncio
 import base64
 import hashlib
 import json
+import random
 import socket
 import struct
 import threading
 import time
+import urllib.parse
 from pathlib import Path
-from typing import Any, Dict, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import numpy as np
 
@@ -39,6 +41,43 @@ HEAD_ROLL_RANGE = (-0.50, 0.50)
 
 _WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _DEFAULT_HTML = Path(__file__).with_name("web_teleop.html")
+
+_DUCK_CAPTIONS: Dict[str, str] = {
+    "quack_classic.wav": "嘎——！",
+    "quack_double.wav": "嘎！嘎？",
+    "quack_machinegun.wav": "嘎嘎嘎嘎嘎！",
+    "quack_question.wav": "嗯嘎？？",
+    "quack_bruh.wav": "嘎……呃",
+    "quack_rubber_chicken.wav": "啊——嘎！！",
+    "quack_sneeze.wav": "阿…阿…嘎啾！",
+    "quack_giggle.wav": "嘿嘿嘎嘎~",
+    "quack_panic.wav": "救命嘎嘎！！",
+    "quack_cyber_rant.wav": "哔哩嘟噜嘎！",
+    "quack_level_up.wav": "叮咚~ 嘎！",
+    "quack_bonk_boing.wav": "DUANG~ 嘎！",
+    "quack_dialup_duck.wav": "CPU过载…嘎？",
+    "quack_dizzy_spin.wav": "咻哇~ 嘎晕",
+    "beep1.wav": "BDX 哔！",
+    "beep2.wav": "BDX 嘟嘟~",
+    "happy1.wav": "BDX 开心 ♪",
+    "happy2.wav": "BDX 嘻嘻 ♪",
+    "happy3.wav": "BDX 欢呼 ♪",
+    "lamp.wav": "BDX 亮灯 ♪",
+    "lamp2.wav": "BDX 闪亮 ♪",
+    "lamp3.wav": "BDX 灯光 ♪",
+    "motor.wav": "BDX 嗡嗡~",
+}
+_FALL_SOUNDS = [
+    "quack_panic.wav",
+    "quack_rubber_chicken.wav",
+    "quack_bonk_boing.wav",
+    "quack_bruh.wav",
+]
+_STANDUP_SOUNDS = [
+    "quack_level_up.wav",
+    "quack_giggle.wav",
+    "quack_classic.wav",
+]
 
 
 def _clamp(val: float, lo: float, hi: float) -> float:
@@ -151,9 +190,21 @@ class WebController:
             "preview_mode": self.preview_mode,
             "control_hz": 50.0,
             "watchdog_tripped": False,
+            "audio_target": "phone",
+            "sound_pool": "duck",
+            "auto_sfx": True,
         }
         # Extra non-XBox hooks (e.g. preview fall trigger or explicit mode requests)
         self._pending_actions: Set[str] = set()
+        self._audio_target: str = "phone"  # "phone" | "pc" | "both"
+        self._sound_pool: str = "duck"     # "duck" | "all"
+        self._auto_sfx: bool = True
+        self._sound_catalog: List[Dict[str, str]] = []
+        self._sound_paths: Dict[str, Path] = {}
+        self._sound_bag: List[str] = []
+        self._last_sound_name: str = ""
+        self._pending_pc_sounds: List[str] = []
+        self._discover_sounds()
 
         self._ready_evt = threading.Event()
         self._startup_err: Optional[BaseException] = None
@@ -210,6 +261,9 @@ class WebController:
             self._telemetry["speed_limit"] = self._speed_limit
             self._telemetry["watchdog_tripped"] = self._watchdog_tripped
             self._telemetry["clients"] = len(self._clients)
+            self._telemetry["audio_target"] = self._audio_target
+            self._telemetry["sound_pool"] = self._sound_pool
+            self._telemetry["auto_sfx"] = self._auto_sfx
 
     def pop_pending_actions(self) -> Set[str]:
         """Consume optional extended actions such as 'sim_fall' or 'estop'."""
@@ -217,6 +271,116 @@ class WebController:
             out = set(self._pending_actions)
             self._pending_actions.clear()
             return out
+
+    # ------------------------------------------------------------------
+    # Sound Catalog, Non-Repeating Shuffle & Dual-End Event API
+    # ------------------------------------------------------------------
+
+    def _discover_sounds(self) -> None:
+        base = Path(__file__).resolve().parent
+        candidates = [
+            base.parent / "assets",
+            base / "sounds",
+            base.parent / "Open_Duck_Mini_Runtime" / "mini_bdx_runtime" / "assets",
+        ]
+        found: Dict[str, Path] = {}
+        for directory in candidates:
+            if not directory.is_dir():
+                continue
+            for wav in sorted(directory.glob("*.wav")):
+                if wav.name not in found:
+                    found[wav.name] = wav
+        self._sound_paths = found
+        self._sound_catalog = [
+            {
+                "name": name,
+                "category": "duck" if name.startswith("quack_") else "bdx",
+                "caption": _DUCK_CAPTIONS.get(name, f"{Path(name).stem} ♪"),
+            }
+            for name in sorted(found.keys())
+        ]
+
+    @property
+    def sound_dirs(self) -> List[Path]:
+        """Unique directories holding discovered WAV files."""
+        seen: Set[Path] = set()
+        dirs: List[Path] = []
+        for p in self._sound_paths.values():
+            parent = p.parent
+            if parent not in seen:
+                seen.add(parent)
+                dirs.append(parent)
+        return dirs
+
+    @property
+    def audio_target(self) -> str:
+        with self._lock:
+            return self._audio_target
+
+    def _pick_sound_locked(self, specific: Optional[List[str]] = None) -> Optional[Dict[str, str]]:
+        if not self._sound_catalog:
+            return None
+        if specific:
+            avail = [s for s in self._sound_catalog if s["name"] in specific]
+            if avail:
+                choices = [s for s in avail if s["name"] != self._last_sound_name] or avail
+                chosen = random.choice(choices)
+                self._last_sound_name = chosen["name"]
+                return chosen
+
+        if self._sound_pool == "duck":
+            pool = [s for s in self._sound_catalog if s["category"] == "duck"] or self._sound_catalog
+        else:
+            pool = self._sound_catalog
+        pool_names = {s["name"] for s in pool}
+
+        self._sound_bag = [n for n in self._sound_bag if n in pool_names]
+        if not self._sound_bag:
+            self._sound_bag = list(pool_names)
+            random.shuffle(self._sound_bag)
+            if len(self._sound_bag) > 1 and self._sound_bag[-1] == self._last_sound_name:
+                self._sound_bag[0], self._sound_bag[-1] = self._sound_bag[-1], self._sound_bag[0]
+
+        name = self._sound_bag.pop()
+        self._last_sound_name = name
+        for item in pool:
+            if item["name"] == name:
+                return item
+        return pool[0]
+
+    def pop_pending_pc_sounds(self) -> List[str]:
+        """Return WAV filenames queued for local PC playback ('pc' or 'both' mode)."""
+        with self._lock:
+            out = list(self._pending_pc_sounds)
+            self._pending_pc_sounds.clear()
+            return out
+
+    def trigger_action_sound(self, reason: str) -> Optional[str]:
+        """Broadcast an action-linked sound (e.g. 'fall' or 'standup') to clients and PC queue."""
+        specific = _FALL_SOUNDS if reason == "fall" else (_STANDUP_SOUNDS if reason == "standup" else None)
+        with self._lock:
+            if not self._auto_sfx:
+                return None
+            clip = self._pick_sound_locked(specific=specific)
+            if clip is None:
+                return None
+            target = self._audio_target
+            if target in ("pc", "both"):
+                self._pending_pc_sounds.append(clip["name"])
+            payload = json.dumps(
+                {
+                    "type": "sound_event",
+                    "name": clip["name"],
+                    "caption": clip["caption"],
+                    "reason": reason,
+                    "target": target,
+                },
+                separators=(",", ":"),
+            )
+            loop = self._loop
+        if loop and loop.is_running():
+            loop.call_soon_threadsafe(lambda msg=payload: asyncio.create_task(self._broadcast_text(msg)))
+        return clip["name"]
 
     def stop(self) -> None:
         self._stop_req = True
@@ -294,9 +458,22 @@ class WebController:
                 return json.dumps({"type": "ack", "ts": ts})
             return None
 
+        if mtype == "audio_cfg":
+            with self._lock:
+                if msg.get("audio_target") in ("phone", "pc", "both"):
+                    self._audio_target = str(msg["audio_target"])
+                if msg.get("sound_pool") in ("duck", "all"):
+                    if msg["sound_pool"] != self._sound_pool:
+                        self._sound_bag.clear()
+                    self._sound_pool = str(msg["sound_pool"])
+                if "auto_sfx" in msg:
+                    self._auto_sfx = bool(msg["auto_sfx"])
+            return None
+
         if mtype == "btn":
             name = str(msg.get("name", ""))
             action = str(msg.get("action", "tap"))  # tap | down | up
+            sound_reply: Optional[str] = None
             with self._lock:
                 self._active_client_id = session.cid
                 self._last_rx_mono = now
@@ -311,13 +488,29 @@ class WebController:
                         self._pulse_buttons.add(name)
                     if name == "Y" and action in ("tap", "down") and not self.only_head_control:
                         self.head_control_mode = not self.head_control_mode
+                    if name == "B" and action in ("tap", "down"):
+                        clip = self._pick_sound_locked()
+                        if clip is not None:
+                            target = self._audio_target
+                            if target in ("pc", "both"):
+                                self._pending_pc_sounds.append(clip["name"])
+                            sound_reply = json.dumps(
+                                {
+                                    "type": "sound_event",
+                                    "name": clip["name"],
+                                    "caption": clip["caption"],
+                                    "reason": "button",
+                                    "target": target,
+                                },
+                                separators=(",", ":"),
+                            )
                 elif name == "estop":
                     self._zero_motion_locked()
                     self._pulse_buttons.add("A")
                     self._pending_actions.add("estop")
                 elif name in ("sim_fall", "sim_stand"):
                     self._pending_actions.add(name)
-            return None
+            return sound_reply
 
         return None
 
@@ -481,6 +674,33 @@ class WebController:
                 ctype = "image/webp"
                 status = "200 OK"
             except OSError:
+                body = b"Not Found"
+                ctype = "text/plain; charset=utf-8"
+                status = "404 Not Found"
+        elif method in ("GET", "HEAD") and path == "/sounds/list":
+            with self._lock:
+                payload = {
+                    "sounds": self._sound_catalog,
+                    "audio_target": self._audio_target,
+                    "sound_pool": self._sound_pool,
+                    "auto_sfx": self._auto_sfx,
+                }
+            body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+            ctype = "application/json; charset=utf-8"
+            status = "200 OK"
+        elif method in ("GET", "HEAD") and path.startswith("/sounds/"):
+            fname = urllib.parse.unquote(path[len("/sounds/") :])
+            wav_path = self._sound_paths.get(Path(fname).name)
+            if wav_path is not None and "/" not in fname and "\\" not in fname:
+                try:
+                    body = wav_path.read_bytes()
+                    ctype = "audio/wav"
+                    status = "200 OK"
+                except OSError:
+                    body = b"Not Found"
+                    ctype = "text/plain; charset=utf-8"
+                    status = "404 Not Found"
+            else:
                 body = b"Not Found"
                 ctype = "text/plain; charset=utf-8"
                 status = "404 Not Found"

@@ -650,23 +650,53 @@
 
     .quack-bubble {
       position: absolute;
-      top: 4px;
-      right: 4px;
-      padding: 1px 5px;
+      top: 3px;
+      right: 3px;
+      padding: 2px 6px;
       border-radius: 999px;
       background: #fb923c;
       color: #fff;
       font-size: 9px;
       font-weight: 800;
-      letter-spacing: 0.03em;
+      letter-spacing: 0.02em;
+      white-space: nowrap;
+      z-index: 5;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
       opacity: 0;
       transform: translateY(4px) scale(0.8);
-      transition: opacity 0.18s ease, transform 0.22s ease;
+      transition: opacity 0.16s ease, transform 0.2s ease;
       pointer-events: none;
     }
     .quack-bubble.show {
       opacity: 1;
       transform: translateY(0) scale(1);
+    }
+    .audio-tune-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 4px;
+      margin-top: 2px;
+    }
+    .audio-toggle-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      margin-top: 2px;
+    }
+    .audio-chip {
+      min-block-size: 26px !important;
+      height: 26px;
+      font-size: 10px !important;
+      padding: 0 5px !important;
+      border-radius: 8px !important;
+      white-space: nowrap;
+      opacity: 0.78;
+    }
+    .audio-chip.selected {
+      opacity: 1;
+      border-color: var(--cyan);
+      color: var(--cyan);
+      background: rgba(56, 189, 248, 0.16);
     }
 
     .metrics-grid {
@@ -1178,6 +1208,15 @@
               <input type="range" id="bgOpacitySlider" min="0.15" max="1.00" step="0.05" value="0.72" aria-label="液态玻璃与背景鸭子通透度">
               <span class="mono" id="bgOpacityVal">72%</span>
             </div>
+            <div class="audio-tune-row" role="group" aria-label="音效发声端">
+              <button type="button" class="audio-chip selected" data-target="phone">📱 手机响</button>
+              <button type="button" class="audio-chip" data-target="pc">💻 电脑响</button>
+              <button type="button" class="audio-chip" data-target="both">🔊 双端响</button>
+            </div>
+            <div class="audio-toggle-row">
+              <button type="button" class="audio-chip selected" id="soundPoolBtn">🦆 纯搞笑鸭叫</button>
+              <button type="button" class="audio-chip selected" id="autoSfxBtn">🎭 动作配音:开</button>
+            </div>
           </div>
 
           <div class="preview-banner" id="previewControls">
@@ -1294,7 +1333,11 @@
       const projBeam = el("projBeam");
       const projBeamR = el("projBeamR");
       const quackBubble = el("quackBubble");
+      const duckBeak = el("duckBeak");
       const projBtn = el("projBtn");
+      const soundPoolBtn = el("soundPoolBtn");
+      const autoSfxBtn = el("autoSfxBtn");
+      const targetChips = Array.from(document.querySelectorAll(".audio-chip[data-target]"));
       const mZ = el("mZ");
       const mU = el("mU");
       const mPitch = el("mPitch");
@@ -1311,6 +1354,145 @@
           try { navigator.vibrate(ms); } catch (_) {}
         }
       }
+
+      // ─────────── Low-Latency Web Audio Duck SFX Engine ───────────
+      let audioCtx = null;
+      let soundCatalog = [];
+      const audioBuffers = new Map();
+      let catalogLoaded = false;
+      let audioTarget = (() => { try { return localStorage.getItem("duck_audio_target") || "phone"; } catch (_) { return "phone"; } })();
+      let soundPool = (() => { try { return localStorage.getItem("duck_sound_pool") || "duck"; } catch (_) { return "duck"; } })();
+      let autoSfx = (() => { try { return localStorage.getItem("duck_auto_sfx") !== "false"; } catch (_) { return true; } })();
+      let quackTimer = null;
+      let beakTimer = null;
+      let lastLocalIdx = -1;
+
+      function unlockAudio() {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) return null;
+        if (!audioCtx) {
+          audioCtx = new Ctx();
+        }
+        if (audioCtx.state === "suspended") {
+          audioCtx.resume().catch(() => {});
+        }
+        return audioCtx;
+      }
+
+      async function fetchBuffer(name) {
+        if (audioBuffers.has(name)) return audioBuffers.get(name);
+        const ctx = unlockAudio();
+        if (!ctx) return null;
+        try {
+          const resp = await fetch(`/sounds/${encodeURIComponent(name)}`);
+          if (!resp.ok) return null;
+          const raw = await resp.arrayBuffer();
+          const buf = await ctx.decodeAudioData(raw);
+          audioBuffers.set(name, buf);
+          return buf;
+        } catch (_) {
+          return null;
+        }
+      }
+
+      async function loadSoundCatalog() {
+        if (catalogLoaded) return;
+        try {
+          const resp = await fetch("/sounds/list");
+          if (!resp.ok) return;
+          const data = await resp.json();
+          if (Array.isArray(data.sounds)) {
+            soundCatalog = data.sounds;
+            catalogLoaded = true;
+            // Warm up duck sounds in background cleanly
+            soundCatalog.filter((s) => s.category === "duck").slice(0, 14).forEach((s) => {
+              fetch(`/sounds/${encodeURIComponent(s.name)}`).catch(() => {});
+            });
+          }
+        } catch (_) {}
+      }
+
+      function showQuackVisual(caption) {
+        quackBubble.textContent = caption || "QUACK! ♪";
+        quackBubble.classList.add("show");
+        if (quackTimer) clearTimeout(quackTimer);
+        quackTimer = setTimeout(() => quackBubble.classList.remove("show"), 1100);
+        if (duckBeak) {
+          duckBeak.setAttribute("ry", "6.8");
+          if (beakTimer) clearTimeout(beakTimer);
+          beakTimer = setTimeout(() => duckBeak.setAttribute("ry", "4.3"), 340);
+        }
+      }
+
+      function playSynthFallbackQuack() {
+        const ctx = unlockAudio();
+        if (!ctx) return;
+        const now = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const filt = ctx.createBiquadFilter();
+        const gain = ctx.createGain();
+        osc.type = "sawtooth";
+        osc.frequency.setValueAtTime(195, now);
+        osc.frequency.exponentialRampToValueAtTime(265, now + 0.08);
+        osc.frequency.exponentialRampToValueAtTime(140, now + 0.28);
+        filt.type = "bandpass";
+        filt.frequency.setValueAtTime(950, now);
+        filt.Q.setValueAtTime(3.2, now);
+        gain.gain.setValueAtTime(0.01, now);
+        gain.gain.linearRampToValueAtTime(0.35, now + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.30);
+        osc.connect(filt).connect(gain).connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.31);
+      }
+
+      async function playWavOnClient(name) {
+        const ctx = unlockAudio();
+        if (ctx) {
+          const buf = await fetchBuffer(name);
+          if (buf) {
+            const src = ctx.createBufferSource();
+            src.buffer = buf;
+            src.connect(ctx.destination);
+            src.start(0);
+            return;
+          }
+        }
+        try {
+          const a = new Audio(`/sounds/${encodeURIComponent(name)}`);
+          a.play().catch(() => playSynthFallbackQuack());
+        } catch (_) {
+          playSynthFallbackQuack();
+        }
+      }
+
+      function syncAudioUI() {
+        targetChips.forEach((btn) => {
+          btn.classList.toggle("selected", btn.dataset.target === audioTarget);
+        });
+        soundPoolBtn.classList.toggle("selected", soundPool === "duck");
+        soundPoolBtn.textContent = soundPool === "duck" ? "🦆 纯搞笑鸭叫" : "🎛️ 全部混音";
+        autoSfxBtn.classList.toggle("selected", autoSfx);
+        autoSfxBtn.textContent = autoSfx ? "🎭 动作配音:开" : "🎭 动作配音:关";
+      }
+
+      function pushAudioConfig() {
+        try {
+          localStorage.setItem("duck_audio_target", audioTarget);
+          localStorage.setItem("duck_sound_pool", soundPool);
+          localStorage.setItem("duck_auto_sfx", String(autoSfx));
+        } catch (_) {}
+        sendRaw({
+          type: "audio_cfg",
+          audio_target: audioTarget,
+          sound_pool: soundPool,
+          auto_sfx: autoSfx,
+        });
+      }
+
+      document.addEventListener("pointerdown", () => { unlockAudio(); }, { once: true, passive: true });
+      syncAudioUI();
+      loadSoundCatalog();
 
       function shapeAxis(raw) {
         const mag = Math.abs(raw);
@@ -1521,6 +1703,8 @@
           connDot.classList.add("online");
           connText.textContent = "已连接";
           sendRaw({ type: "ping", ts: performance.now() });
+          pushAudioConfig();
+          loadSoundCatalog();
           scheduleSend(true);
         };
 
@@ -1530,6 +1714,13 @@
           if (msg.type === "ack" || msg.type === "pong") {
             const rtt = Math.max(0, performance.now() - Number(msg.ts || 0));
             rttPill.textContent = `RTT ${rtt.toFixed(0)} ms`;
+            return;
+          }
+          if (msg.type === "sound_event") {
+            showQuackVisual(msg.caption);
+            if (audioTarget === "phone" || audioTarget === "both") {
+              playWavOnClient(msg.name);
+            }
             return;
           }
           if (msg.type === "telemetry") {
@@ -1678,13 +1869,48 @@
         projBeamR.setAttribute("opacity", nextOn ? "1" : "0");
         sendRaw({ type: "btn", name: "X", action: "tap" });
       });
-      let quackTimer = null;
       el("soundBtn").addEventListener("click", () => {
         haptic(16);
-        quackBubble.classList.add("show");
-        if (quackTimer) clearTimeout(quackTimer);
-        quackTimer = setTimeout(() => quackBubble.classList.remove("show"), 950);
-        sendRaw({ type: "btn", name: "B", action: "tap" });
+        unlockAudio();
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          sendRaw({ type: "btn", name: "B", action: "tap" });
+        } else {
+          // Offline preview fallback: pick locally from catalog or synth quack
+          const pool = soundCatalog.filter((s) => soundPool !== "duck" || s.category === "duck");
+          if (pool.length > 0 && audioTarget !== "pc") {
+            let idx = Math.floor(Math.random() * pool.length);
+            if (pool.length > 1 && idx === lastLocalIdx) idx = (idx + 1) % pool.length;
+            lastLocalIdx = idx;
+            showQuackVisual(pool[idx].caption);
+            playWavOnClient(pool[idx].name);
+          } else {
+            showQuackVisual("嘎——！");
+            if (audioTarget !== "pc") playSynthFallbackQuack();
+          }
+        }
+      });
+      targetChips.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          haptic(10);
+          unlockAudio();
+          audioTarget = btn.dataset.target || "phone";
+          syncAudioUI();
+          pushAudioConfig();
+        });
+      });
+      soundPoolBtn.addEventListener("click", () => {
+        haptic(10);
+        unlockAudio();
+        soundPool = soundPool === "duck" ? "all" : "duck";
+        syncAudioUI();
+        pushAudioConfig();
+      });
+      autoSfxBtn.addEventListener("click", () => {
+        haptic(10);
+        unlockAudio();
+        autoSfx = !autoSfx;
+        syncAudioUI();
+        pushAudioConfig();
       });
       el("freqDownBtn").addEventListener("click", () => { haptic(10); sendRaw({ type: "btn", name: "dpad_down", action: "tap" }); });
       el("freqUpBtn").addEventListener("click", () => { haptic(10); sendRaw({ type: "btn", name: "dpad_up", action: "tap" }); });
