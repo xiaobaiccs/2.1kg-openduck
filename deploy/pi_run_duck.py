@@ -60,23 +60,31 @@ if RUNTIME_PKG.is_dir() and str(RUNTIME_PKG) not in sys.path:
 
 from deploy.dual_policy_core import (  # noqa: E402
     DEFAULT_HOME_CTRL,
+    JOINT_IDS,
     JOINT_NAMES,
     RECOMMENDED_SERVO_KD,
     RECOMMENDED_SERVO_KP,
     DualPolicyCore,
     tilt_rp_deg_from_pg,
 )
-from deploy.feetech_bus import UnifiedFeetechBus, default_servo_port  # noqa: E402
+from deploy.feetech_bus import (  # noqa: E402
+    HEAD_JOINT_INDICES,
+    LEG_JOINT_INDICES,
+    UnifiedFeetechBus,
+    default_servo_port,
+)
 from deploy.pi_imu import PiImu  # noqa: E402
 
-# Runtime safety thresholds (validated against 1:1 SelectedHardwareTwin across C001 1.91 N*m & 3.23 N*m)
-THERMAL_CUTOFF_C = 72.0
+# Runtime safety thresholds (validated against STS3215-C001 specs & 1:1 hardware twin)
+THERMAL_CUTOFF_C = 65.0    # 5 C proactive margin below STS3215-C001 70 C hardware limit
 LOW_VOLT_CUTOFF_V = 6.40
 LOW_VOLT_SUSTAIN_S = 1.50
 IDLE_LOW_VOLT_FLIP_LOCK_V = 6.80
 IDLE_LOW_VOLT_SUSTAIN_S = 2.00
 ENCODER_JUMP_CUTOFF_RAD = 0.80
 RAW_TICK_JUMP_CUTOFF = 700  # ~61.5 deg in 20 ms: catches 12-bit 0/4095 seam wrap even when unwrapped |dq| looks tiny!
+LEG_AXIS_MISSING_CUTOFF_TICKS = 8    # 0.16 s @ 50 Hz: any single leg servo missing -> immediate limp (fixes P0-01)
+HEAD_AXIS_MISSING_CUTOFF_TICKS = 15  # 0.30 s @ 50 Hz: any single head/neck servo missing -> immediate limp
 STALL_WALK_ERR_RAD = 0.45
 STALL_WALK_TICKS = 40      # 0.80 s @ 50 Hz
 STALL_STAND_ERR_RAD = 0.65
@@ -164,7 +172,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Open Duck Mini V2 Hardened 51-D Dual-Policy Raspberry Pi Runner")
     ap.add_argument("--config", default=os.path.expanduser("~/duck_config.json"))
     ap.add_argument("--port", default=default_servo_port(), help="舵机驱动板串口 (优先 /dev/ttyServo)")
-    ap.add_argument("--backend", choices=("pyserial", "rustypot"), default="pyserial", help="总线驱动后端 (默认纯 pyserial SyncRead)")
+    ap.add_argument("--backend", choices=("pyserial", "rustypot"), default="pyserial", help="总线驱动后端 (真机仅推荐 pyserial)")
+    ap.add_argument("--allow-unsafe-rustypot", action="store_true", help="显式允许缺少电压/温度/限力矩/跨缝保护的 rustypot 调试后端")
     ap.add_argument("--standup-onnx", default=str(ROOT / "policy_openduck_v12d_l4.onnx"))
     ap.add_argument("--walk-onnx", default=str(ROOT / "policy_openduck_walk_omni_v11_s18_model_7600.onnx"))
     ap.add_argument("--kp", type=int, default=RECOMMENDED_SERVO_KP, help="Feetech P gain (default 25 == XML kp 13.37)")
@@ -180,6 +189,12 @@ def main() -> None:
     ap.add_argument("--speaker-volume", type=float, default=0.75, help="板载 MAX98357A 喇叭音量上限 (默认 0.75 防拉偏 5V)")
     args = ap.parse_args()
 
+    if args.backend == "rustypot" and not args.allow_unsafe_rustypot:
+        raise SystemExit(
+            "[安全拒绝] rustypot 后端缺少电压/温度/报警位/RAM软上电/跨缝夹紧保护，真机默认禁用！"
+            "请使用默认的 --backend pyserial（若仅做离线实验请显式加 --allow-unsafe-rustypot）。"
+        )
+
     cfg = _load_duck_json(Path(args.config))
     offsets = cfg.get("joints_offsets", {})
     upside_down = bool(cfg.get("imu_upside_down", False))
@@ -189,7 +204,7 @@ def main() -> None:
     standup_only = bool(args.standup_only)
     allow_flip = (not bool(args.no_flip)) and (not standup_only)
     if standup_only and not args.no_flip:
-        print("[Safety] --standup-only 首飞安全模式已自动禁用仰卧 FLIP 甩腿反射（如需复测仰卧请在网页手动开启 🔄 翻身）。", flush=True)
+        print("[Safety] --standup-only 首飞安全模式已硬锁禁用仰卧 FLIP 甩腿反射（网页不可覆盖，需退出仅起立锁才可开启）。", flush=True)
 
     dt = 1.0 / float(args.control_hz)
     print("=" * 72)
@@ -240,6 +255,8 @@ def main() -> None:
     # True limp --start-paused: NEVER energize motors until user explicitly taps Resume!
     if paused:
         bus.limp(quiet=True)
+        if bus.pkt is not None:
+            bus.detect_speed_unit_from_phase(strict=True)
         st0 = None
         for _ in range(10):
             st0 = bus.read_state(min_valid=14)
@@ -250,6 +267,7 @@ def main() -> None:
             bus.close()
             imu.stop()
             raise RuntimeError(f"无法读取 14 颗舵机状态 ({args.port})，请先运行 deploy/preflight_wizard.py 检查接线！")
+        bus.reset_missing_counters()
         q_init = st0.q.copy()
         raw_pos_init = st0.raw_pos.copy()
         print("[HWI] --start-paused 已生效：全身 14 轴保持 Torque OFF 松弛态，等待手机点【▶ 恢复】再软上电。", flush=True)
@@ -373,6 +391,7 @@ def main() -> None:
         overrun_ticks = 0
         prev_active_tick_t = None
         stall_ticks[:] = 0
+        bus.reset_missing_counters()
         q_prev_valid = q_ref.copy()
         raw_pos_prev_valid = (bus._last_raw_pos.copy() if raw_pos_ref is None else raw_pos_ref.copy())
         fault_msg = ""
@@ -415,8 +434,10 @@ def main() -> None:
                                 raw_re = bus._last_raw_pos.copy()
                             else:
                                 st_re = bus.read_state(min_valid=14)
-                                q_re = st_re.q.copy() if st_re is not None else (q_prev_valid.copy() if q_prev_valid is not None else q_init.copy())
-                                raw_re = st_re.raw_pos.copy() if st_re is not None else bus._last_raw_pos.copy()
+                                if st_re is None:
+                                    raise RuntimeError("恢复时无法完整读取 14/14 颗舵机，拒绝带缺失轴恢复运行！")
+                                q_re = st_re.q.copy()
+                                raw_re = st_re.raw_pos.copy()
                             _, pg_re, _ = imu.get_state()
                             st_init = "WALK" if (pg_re[2] < -0.90 and np.max(np.abs(q_re - DEFAULT_HOME_CTRL)) < 0.35 and not standup_only) else "STANDUP"
                             core._init_core_buffers(q_re, state=st_init)
@@ -447,7 +468,9 @@ def main() -> None:
                         core.allow_flip = False
                     print(f"[Safety] 仅起立不走安全锁 -> {standup_only} (allow_flip={core.allow_flip})", flush=True)
                 if "toggle_flip" in actions:
-                    if low_batt_flip_locked and not core.allow_flip:
+                    if standup_only and not core.allow_flip:
+                        print("[Safety] 当前处于【仅起立保护锁 (standup_only)】，网页禁止开启仰卧 FLIP！", flush=True)
+                    elif low_batt_flip_locked and not core.allow_flip:
                         print("[Safety] 当前电量偏低 (<6.8V)，已锁定禁止开启仰卧 FLIP！", flush=True)
                     else:
                         core.allow_flip = not core.allow_flip
@@ -485,6 +508,27 @@ def main() -> None:
                 if st_bus.max_temp_c is not None:
                     max_temp_c = st_bus.max_temp_c
 
+                # Guard -1: Per-axis persistent dropout cutoff (fixes P0-01 partial-axis dropout bypass!)
+                missing_fault = None
+                for idx in LEG_JOINT_INDICES:
+                    if int(st_bus.missing_ticks[idx]) >= LEG_AXIS_MISSING_CUTOFF_TICKS:
+                        missing_fault = (
+                            f"承重腿轴持续掉线熔断: {JOINT_NAMES[idx]}(ID={JOINT_IDS[JOINT_NAMES[idx]]}) "
+                            f"连续缺帧 {int(st_bus.missing_ticks[idx])} 拍 ({int(st_bus.missing_ticks[idx])*dt:.2f}s)！"
+                        )
+                        break
+                if missing_fault is None:
+                    for idx in HEAD_JOINT_INDICES:
+                        if int(st_bus.missing_ticks[idx]) >= HEAD_AXIS_MISSING_CUTOFF_TICKS:
+                            missing_fault = (
+                                f"头颈轴持续掉线熔断: {JOINT_NAMES[idx]}(ID={JOINT_IDS[JOINT_NAMES[idx]]}) "
+                                f"连续缺帧 {int(st_bus.missing_ticks[idx])} 拍 ({int(st_bus.missing_ticks[idx])*dt:.2f}s)！"
+                            )
+                            break
+                if missing_fault is not None:
+                    _trigger_fault_limp(missing_fault)
+                    continue
+
                 # Guard 0: Hardware servo error/alarm bit (any servo trips internal fault -> immediate 14-axis limp!)
                 alarm_mask = st_bus.valid_mask & (st_bus.errors != 0)
                 if np.any(alarm_mask):
@@ -495,32 +539,43 @@ def main() -> None:
                     _trigger_fault_limp(f"舵机硬件报警位触发，全轴 0 ms 卸力防连锁过载: {alarm_desc}！")
                     continue
 
-                # Guard 1: Over-temperature cutoff (>= 72 C)
+                # Guard 1: Proactive over-temperature cutoff (>= 65 C, 5 C below 70 C hardware limit; fresh valid axes only)
                 if st_bus.max_temp_c is not None and st_bus.max_temp_c >= THERMAL_CUTOFF_C:
                     _trigger_fault_limp(
                         f"舵机过温熔断: {st_bus.max_temp_joint} 达到 {st_bus.max_temp_c:.1f}℃ >= {THERMAL_CUTOFF_C:.0f}℃！"
                     )
                     continue
 
-                # Guard 2: Encoder wrap / sudden jump (checks BOTH unwrapped rad AND raw 12-bit 0/4095 seam wrap!)
-                if q_prev_valid is not None:
-                    dq_jump = np.abs(q - q_prev_valid)
-                    j_idx = int(np.argmax(dq_jump))
-                    if float(dq_jump[j_idx]) > ENCODER_JUMP_CUTOFF_RAD:
+                # Guard 2: Encoder wrap / sudden jump (evaluated strictly on FRESH valid_mask axes!)
+                fresh_idx = np.flatnonzero(st_bus.valid_mask)
+                if q_prev_valid is not None and fresh_idx.size > 0:
+                    dq_jump = np.abs(q[fresh_idx] - q_prev_valid[fresh_idx])
+                    k_max = int(np.argmax(dq_jump))
+                    j_idx = int(fresh_idx[k_max])
+                    if float(dq_jump[k_max]) > ENCODER_JUMP_CUTOFF_RAD:
                         _trigger_fault_limp(
-                            f"编码器单拍异常跳变保护: {JOINT_NAMES[j_idx]} |dq|={dq_jump[j_idx]:.2f} rad > {ENCODER_JUMP_CUTOFF_RAD}！"
+                            f"编码器单拍异常跳变保护: {JOINT_NAMES[j_idx]} |dq|={dq_jump[k_max]:.2f} rad > {ENCODER_JUMP_CUTOFF_RAD}！"
                         )
                         continue
-                if raw_pos_prev_valid is not None:
-                    raw_jump = np.abs(st_bus.raw_pos.astype(np.int32) - raw_pos_prev_valid.astype(np.int32))
-                    r_idx = int(np.argmax(raw_jump))
-                    if int(raw_jump[r_idx]) > RAW_TICK_JUMP_CUTOFF:
+                if raw_pos_prev_valid is not None and fresh_idx.size > 0:
+                    raw_jump = np.abs(
+                        st_bus.raw_pos[fresh_idx].astype(np.int32) - raw_pos_prev_valid[fresh_idx].astype(np.int32)
+                    )
+                    k_rmax = int(np.argmax(raw_jump))
+                    r_idx = int(fresh_idx[k_rmax])
+                    if int(raw_jump[k_rmax]) > RAW_TICK_JUMP_CUTOFF:
                         _trigger_fault_limp(
                             f"编码器跨 0/4095 接缝反转防绞线保护: {JOINT_NAMES[r_idx]} raw {int(raw_pos_prev_valid[r_idx])}->{int(st_bus.raw_pos[r_idx])}！"
                         )
                         continue
-                q_prev_valid = q.copy()
-                raw_pos_prev_valid = st_bus.raw_pos.copy()
+                if q_prev_valid is None:
+                    q_prev_valid = q.copy()
+                else:
+                    q_prev_valid[st_bus.valid_mask] = q[st_bus.valid_mask]
+                if raw_pos_prev_valid is None:
+                    raw_pos_prev_valid = st_bus.raw_pos.copy()
+                else:
+                    raw_pos_prev_valid[st_bus.valid_mask] = st_bus.raw_pos[st_bus.valid_mask]
 
                 # Guard 3: Debounced under-voltage cutoff (< 6.4V sustained >= 1.5s) & idle < 6.8V FLIP lock
                 if battery_v is not None:
@@ -548,12 +603,13 @@ def main() -> None:
                         idle_low_volt_ticks = 0
                         low_batt_flip_locked = False
 
-                # Guard 4: State-aware velocity-coupled stall watchdog
+                # Guard 4: State-aware velocity-coupled stall watchdog (stale missing axes never decay stall_ticks!)
                 q_err = np.abs(core.prev_target - q)
                 err_thr = STALL_WALK_ERR_RAD if core.state == "WALK" else STALL_STAND_ERR_RAD
                 tick_thr = STALL_WALK_TICKS if core.state == "WALK" else STALL_STAND_TICKS
-                stalled_now = (q_err > err_thr) & (np.abs(qd) < STALL_VEL_QUIET_RAD_S)
-                stall_ticks = np.where(stalled_now, stall_ticks + 1, np.maximum(0, stall_ticks - 2))
+                stalled_now = st_bus.valid_mask & (q_err > err_thr) & (np.abs(qd) < STALL_VEL_QUIET_RAD_S)
+                decayed = np.where(st_bus.valid_mask, np.maximum(0, stall_ticks - 2), stall_ticks)
+                stall_ticks = np.where(stalled_now, stall_ticks + 1, decayed)
                 worst_idx = int(np.argmax(stall_ticks))
                 if int(stall_ticks[worst_idx]) >= tick_thr:
                     _trigger_fault_limp(
@@ -654,6 +710,7 @@ def main() -> None:
                     torque_on=bus.torque_enabled,
                     standup_only=standup_only,
                     allow_flip=core.allow_flip,
+                    max_missing_ticks=int(np.max(bus._missing_ticks)),
                 )
 
             elapsed = time.monotonic() - t0

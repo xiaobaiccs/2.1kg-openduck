@@ -8,34 +8,39 @@ Present_Load, Present_Voltage, Present_Temperature) for all 14 servos (~4.5 ms @
 Verified Feetech STS3215 (SMS_STS) Control Table (little-endian for 2-byte registers):
   EPROM (requires Torque_Enable=0 and Lock=0 to write; always restore Lock=1 afterward):
     5     ID                    (1B)
-    7     Return_Delay_Time     (1B, unit 2 us, set 0)
+    7     Reserved / ReturnDelay(1B, Reserved in current STS table; read-only by default)
     9-10  Min_Angle_Limit       (2B, 0..4095)
     11-12 Max_Angle_Limit       (2B, 0..4095)
     13    Max_Temperature_Limit (1B, deg C, set 70)
     14    Max_Input_Voltage     (1B, unit 0.1 V, set 90 -> 9.0 V)
-    15    Min_Input_Voltage     (1B, unit 0.1 V, set 45 -> 4.5 V; avoids 5.18 V standup drop trip)
+    15    Min_Input_Voltage     (1B, unit 0.1 V, set 50 -> 5.0 V; above 2.5 V/cell, clears 5.18 V pulse)
     16-17 Max_Torque_Limit      (2B, 0..1000, set 1000)
-    19    Unloading_Condition   (1B, bitmask: Temp[4] + Current[8] + Overload[32] = 44)
+    18    Phase                 (1B, BIT2 selects speed unit: 1=0.0146 RPM/cnt, 0=0.732 RPM/cnt; read-only!)
+    19    Unloading_Condition   (1B, bitmask: Sensor[2] + Temp[4] + Current[8] + Overload[32] = 46)
     21    P_Coefficient         (1B, set 25 == XML kp 13.37 N*m/rad)
     22    D_Coefficient         (1B, set 0)
     23    I_Coefficient         (1B, set 0)
-    28-29 Protection_Current    (2B, unit 6.5 mA; set 600 -> 3.90 A, avoids 8.4 V 3.36 A peak trip)
+    28-29 Protection_Current    (2B, unit 6.5 mA; set 500 -> 3.25 A, STS table suggested upper limit)
+    30    Angle_Resolution      (1B, read-only diagnostic)
     31-32 Homing_Offset         (2B, sign-magnitude bit 11, set 0)
     33    Operating_Mode        (1B, 0 = position servo)
     34    Protective_Torque     (1B, post-fault residual torque %, set 20)
     35    Protection_Time       (1B, unit 10 ms, set 150 -> 1.5 s)
     36    Overload_Torque       (1B, overload trigger threshold %, set 80)
+    38    Overcurrent_Time      (1B, unit 10 ms, default 200 -> 2.0 s; readback diagnostic)
   SRAM (volatile, zero EEPROM wear):
     40    Torque_Enable         (1B, 0 = OFF, 1 = ON)
     41    Acceleration          (1B, 0 = max / unthrottled)
     42-43 Goal_Position         (2B, 0..4095)
+    46-47 Running_Speed         (2B, readback diagnostic)
     48-49 Torque_Limit          (2B, 0..1000 -> 0..100%, used for soft ramp power-on & crouch)
     55    Lock                  (1B, 0 = unlock EPROM, 1 = lock EPROM)
     56-57 Present_Position      (2B, 0..4095 unsigned in Mode 0; 2048 == 0.0 rad)
-    58-59 Present_Speed         (2B, sign-magnitude: bit 15 = direction, steps/s)
+    58-59 Present_Speed         (2B, sign-magnitude: bit 15 = direction; unit set by Phase BIT2)
     60-61 Present_Load          (2B, sign-magnitude: bit 10 = direction, 0..1000 -> 0.1%)
     62    Present_Voltage       (1B, unit 0.1 V)
     63    Present_Temperature   (1B, deg C)
+    69-70 Present_Current       (2B, unit 6.5 mA, diagnostic readback)
 """
 
 from __future__ import annotations
@@ -75,19 +80,23 @@ REG_MAX_TEMP_LIMIT = 13
 REG_MAX_VOLTAGE = 14
 REG_MIN_VOLTAGE = 15
 REG_MAX_TORQUE_LIMIT = 16
+REG_PHASE = 18
 REG_UNLOADING_CONDITION = 19
 REG_P_COEFF = 21
 REG_D_COEFF = 22
 REG_I_COEFF = 23
 REG_PROTECTION_CURRENT = 28
+REG_ANGLE_RESOLUTION = 30
 REG_HOMING_OFFSET = 31
 REG_OPERATING_MODE = 33
 REG_PROTECTIVE_TORQUE = 34
 REG_PROTECTION_TIME = 35
 REG_OVERLOAD_TORQUE = 36
+REG_OVERCURRENT_TIME = 38
 REG_TORQUE_ENABLE = 40
 REG_ACCELERATION = 41
 REG_GOAL_POSITION = 42
+REG_RUNNING_SPEED = 46
 REG_TORQUE_LIMIT = 48
 REG_LOCK = 55
 REG_PRESENT_POSITION = 56
@@ -95,6 +104,11 @@ REG_PRESENT_SPEED = 58
 REG_PRESENT_LOAD = 60
 REG_PRESENT_VOLTAGE = 62
 REG_PRESENT_TEMPERATURE = 63
+REG_PRESENT_CURRENT = 69
+
+# Joint group index masks (14-axis order: 0..4 left leg, 5..8 head/neck, 9..13 right leg)
+LEG_JOINT_INDICES = (0, 1, 2, 3, 4, 9, 10, 11, 12, 13)
+HEAD_JOINT_INDICES = (5, 6, 7, 8)
 
 # Conversion constants (matches rustypot STS3215: 2048 -> 0.0 rad, 4096 ticks = 2*pi rad)
 TICKS_PER_REV = 4096
@@ -140,11 +154,16 @@ def rad_to_ticks(rad: float) -> int:
     return max(0, min(4095, raw))
 
 
-def decode_speed_rad_s(raw_u16: int) -> float:
-    """Decode STS3215 Present_Speed (addr 58-59): Sign-Magnitude with bit 15 (0x8000) as sign."""
+def decode_speed_rad_s(raw_u16: int, speed_scale: float = 1.0) -> float:
+    """Decode STS3215 Present_Speed (addr 58-59): Sign-Magnitude with bit 15 (0x8000) as sign.
+
+    STS Phase (addr 18) BIT2 selects speed granularity:
+      - BIT2 == 1 -> fine 0.0146 RPM/count (1 step/s -> speed_scale = 1.0)
+      - BIT2 == 0 -> coarse 0.732 RPM/count (50 steps/s -> speed_scale = 50.0)
+    """
     mag = raw_u16 & 0x7FFF
     sign = -1.0 if (raw_u16 & 0x8000) else 1.0
-    return sign * float(mag) * RAD_PER_TICK
+    return sign * float(mag) * RAD_PER_TICK * float(speed_scale)
 
 
 def decode_load_pct(raw_u16: int) -> float:
@@ -197,6 +216,7 @@ class BusState:
     min_voltage_v: Optional[float]
     max_temp_c: Optional[float]
     max_temp_joint: str
+    missing_ticks: np.ndarray
 
 
 class FeetechPacketPort:
@@ -355,13 +375,17 @@ class UnifiedFeetechBus:
         self.ki = int(ki)
         self.torque_enabled = False
 
-        # Last known valid values for resilient single-servo frame drop hold
+        # Last known valid values for resilient single-servo transient drop hold + per-axis missing counters
         self._last_q = np.zeros(14, dtype=np.float64)
         self._last_qd = np.zeros(14, dtype=np.float64)
         self._last_load = np.zeros(14, dtype=np.float64)
         self._last_volt = np.full(14, np.nan, dtype=np.float64)
         self._last_temp = np.full(14, np.nan, dtype=np.float64)
         self._last_raw_pos = np.full(14, CENTER_TICK, dtype=np.int32)
+        self._missing_ticks = np.zeros(14, dtype=np.int32)
+        self._speed_scale = np.ones(14, dtype=np.float64)
+        self._phase_raw: Dict[int, Optional[int]] = {}
+        self._phase_verified = False
         self._have_initial_state = False
 
         self.pkt: Optional[FeetechPacketPort] = None
@@ -376,6 +400,51 @@ class UnifiedFeetechBus:
     def close(self) -> None:
         if self.pkt is not None:
             self.pkt.close()
+
+    def reset_missing_counters(self) -> None:
+        """Clear per-axis consecutive missing frame counters after a verified 14/14 read."""
+        self._missing_ticks[:] = 0
+
+    def detect_speed_unit_from_phase(self, strict: bool = True) -> Tuple[float, Dict[int, Optional[int]]]:
+        """Read-only inspection of STS Phase (addr 18) BIT2 across all 14 servos while Torque OFF.
+
+        Never writes addr 18. Automatically selects 1.0x (BIT2=1, 0.0146 RPM/cnt) or
+        50.0x (BIT2=0, 0.732 RPM/cnt) velocity decoding scale; refuses mixed-batch servos.
+        """
+        if self.pkt is None:
+            return 1.0, {}
+        phase_map: Dict[int, Optional[int]] = {}
+        bit2_set = set()
+        unread: List[str] = []
+        for idx, sid in enumerate(self.ids):
+            val = self.pkt.read_u8(sid, REG_PHASE)
+            phase_map[sid] = val
+            if val is None:
+                unread.append(f"{JOINT_NAMES[idx]}(ID={sid})")
+            else:
+                bit2 = (val >> 2) & 1
+                bit2_set.add(bit2)
+                self._speed_scale[idx] = 1.0 if bit2 == 1 else 50.0
+
+        self._phase_raw = phase_map
+        if unread and strict:
+            raise RuntimeError(
+                f"无法读取舵机 Phase(addr 18) 速度单位位，拒绝带载启动: {unread}。"
+                "请先运行 python deploy/configure_servo_safe.py --dump-all 排查接线！"
+            )
+        if len(bit2_set) > 1:
+            detail = {sid: (f"0x{v:02X}(BIT2={(v>>2)&1})" if v is not None else "N/A") for sid, v in phase_map.items()}
+            raise RuntimeError(
+                f"检测到 14 颗舵机 Phase(18) BIT2 速度单位不一致（混批固件），拒绝带载启动: {detail}"
+            )
+        if len(bit2_set) == 1:
+            bit2_val = next(iter(bit2_set))
+            scale = 1.0 if bit2_val == 1 else 50.0
+            unit_desc = "0.0146 RPM/count (1.0x)" if bit2_val == 1 else "0.732 RPM/count (50.0x)"
+            self._phase_verified = True
+            print(f"[HWI] 实测 14 轴 Phase(18) BIT2={bit2_val} -> 自动匹配速度单位 {unit_desc}", flush=True)
+            return scale, phase_map
+        return 1.0, phase_map
 
     def scan_ids(self) -> Tuple[List[int], List[str], Dict[int, float]]:
         """Ping/read all 14 expected IDs individually (safe for preflight diagnostics)."""
@@ -437,7 +506,7 @@ class UnifiedFeetechBus:
                 raw_rad = ticks_to_rad(pos_u16)
                 # Normalize joint angle relative to offset into [-pi, pi]
                 q_val = ((raw_rad - self.offsets[idx] + math.pi) % (2.0 * math.pi)) - math.pi
-                qd_val = decode_speed_rad_s(spd_u16)
+                qd_val = decode_speed_rad_s(spd_u16, speed_scale=float(self._speed_scale[idx]))
                 ld_val = decode_load_pct(ld_u16)
                 v_val = float(v_u8) * 0.1
                 t_val = float(t_u8)
@@ -457,6 +526,13 @@ class UnifiedFeetechBus:
                 valid_mask[idx] = True
                 n_valid += 1
 
+            # Track per-axis consecutive missing frames even when total n_valid >= min_valid (fixes P0-01!)
+            for idx in range(14):
+                if valid_mask[idx]:
+                    self._missing_ticks[idx] = 0
+                else:
+                    self._missing_ticks[idx] += 1
+
             if n_valid < min_valid or (not self._have_initial_state and n_valid < 14):
                 return None
 
@@ -468,10 +544,13 @@ class UnifiedFeetechBus:
             self._last_raw_pos = raw_pos.copy()
             self._have_initial_state = True
 
-            finite_v = volt_v[np.isfinite(volt_v)]
-            min_v = round(float(np.min(finite_v)), 2) if finite_v.size > 0 else None
-            if np.any(np.isfinite(temp_c)):
-                t_idx = int(np.nanargmax(temp_c))
+            # Compute battery min_voltage and max_temp strictly from FRESH valid_mask axes (no stale masking!)
+            fresh_v = volt_v[valid_mask & np.isfinite(volt_v)]
+            min_v = round(float(np.min(fresh_v)), 2) if fresh_v.size > 0 else None
+            fresh_t_mask = valid_mask & np.isfinite(temp_c)
+            if np.any(fresh_t_mask):
+                fresh_indices = np.flatnonzero(fresh_t_mask)
+                t_idx = int(fresh_indices[int(np.argmax(temp_c[fresh_indices]))])
                 max_t = round(float(temp_c[t_idx]), 1)
                 max_t_name = JOINT_NAMES[t_idx]
             else:
@@ -491,6 +570,7 @@ class UnifiedFeetechBus:
                 min_voltage_v=min_v,
                 max_temp_c=max_t,
                 max_temp_joint=max_t_name,
+                missing_ticks=self._missing_ticks.copy(),
             )
 
         # Fallback: rustypot backend
@@ -520,6 +600,7 @@ class UnifiedFeetechBus:
                 min_voltage_v=None,
                 max_temp_c=None,
                 max_temp_joint="",
+                missing_ticks=np.zeros(14, dtype=np.int32),
             )
         except Exception:
             return None
@@ -586,6 +667,9 @@ class UnifiedFeetechBus:
         self.limp(quiet=True)
         time.sleep(0.03)
 
+        if self.pkt is not None and not self._phase_verified:
+            self.detect_speed_unit_from_phase(strict=True)
+
         st0 = None
         for _ in range(12):
             st0 = self.read_state(min_valid=14)
@@ -596,6 +680,7 @@ class UnifiedFeetechBus:
             raise RuntimeError(
                 f"无法从串口 {self.port} 完整读取 14 颗舵机 (IDs={self.ids})，请先运行 deploy/preflight_wizard.py 排查接线！"
             )
+        self.reset_missing_counters()
 
         q_now = st0.q.copy()
         n_fixed = self.ensure_pid_eeprom()
@@ -726,3 +811,44 @@ class UnifiedFeetechBus:
             else:
                 skipped.append(f"{name}(ID={sid}: 回读不一致 {rb_lo}/{rb_hi})")
         return written, skipped
+
+
+def dump_servo_registers(pkt: FeetechPacketPort, servo_id: int) -> Dict[str, Optional[int]]:
+    """Strictly read-only diagnostic snapshot of STS3215 EEPROM & SRAM registers (zero writes, zero torque)."""
+    phase = pkt.read_u8(servo_id, REG_PHASE)
+    speed_bit2 = ((phase >> 2) & 1) if phase is not None else None
+    return {
+        "id": pkt.read_u8(servo_id, REG_ID),
+        "baud_rate": pkt.read_u8(servo_id, REG_BAUD_RATE),
+        "addr7_reserved_or_delay": pkt.read_u8(servo_id, REG_RETURN_DELAY),
+        "min_angle_limit": pkt.read_u16(servo_id, REG_MIN_ANGLE_LIMIT),
+        "max_angle_limit": pkt.read_u16(servo_id, REG_MAX_ANGLE_LIMIT),
+        "max_temp_limit_c": pkt.read_u8(servo_id, REG_MAX_TEMP_LIMIT),
+        "max_voltage_01v": pkt.read_u8(servo_id, REG_MAX_VOLTAGE),
+        "min_voltage_01v": pkt.read_u8(servo_id, REG_MIN_VOLTAGE),
+        "max_torque_limit": pkt.read_u16(servo_id, REG_MAX_TORQUE_LIMIT),
+        "phase_18": phase,
+        "phase_bit2_fine_speed": speed_bit2,
+        "unloading_condition_19": pkt.read_u8(servo_id, REG_UNLOADING_CONDITION),
+        "p_coeff_21": pkt.read_u8(servo_id, REG_P_COEFF),
+        "d_coeff_22": pkt.read_u8(servo_id, REG_D_COEFF),
+        "i_coeff_23": pkt.read_u8(servo_id, REG_I_COEFF),
+        "protection_current_28": pkt.read_u16(servo_id, REG_PROTECTION_CURRENT),
+        "angle_resolution_30": pkt.read_u8(servo_id, REG_ANGLE_RESOLUTION),
+        "homing_offset_31": pkt.read_u16(servo_id, REG_HOMING_OFFSET),
+        "operating_mode_33": pkt.read_u8(servo_id, REG_OPERATING_MODE),
+        "protective_torque_34": pkt.read_u8(servo_id, REG_PROTECTIVE_TORQUE),
+        "protection_time_35": pkt.read_u8(servo_id, REG_PROTECTION_TIME),
+        "overload_torque_36": pkt.read_u8(servo_id, REG_OVERLOAD_TORQUE),
+        "overcurrent_time_38": pkt.read_u8(servo_id, REG_OVERCURRENT_TIME),
+        "torque_enable_40": pkt.read_u8(servo_id, REG_TORQUE_ENABLE),
+        "running_speed_46": pkt.read_u16(servo_id, REG_RUNNING_SPEED),
+        "torque_limit_48": pkt.read_u16(servo_id, REG_TORQUE_LIMIT),
+        "lock_55": pkt.read_u8(servo_id, REG_LOCK),
+        "present_position_56": pkt.read_u16(servo_id, REG_PRESENT_POSITION),
+        "present_speed_58": pkt.read_u16(servo_id, REG_PRESENT_SPEED),
+        "present_load_60": pkt.read_u16(servo_id, REG_PRESENT_LOAD),
+        "present_voltage_01v_62": pkt.read_u8(servo_id, REG_PRESENT_VOLTAGE),
+        "present_temp_c_63": pkt.read_u8(servo_id, REG_PRESENT_TEMPERATURE),
+        "present_current_69": pkt.read_u16(servo_id, REG_PRESENT_CURRENT),
+    }

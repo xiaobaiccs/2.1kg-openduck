@@ -37,11 +37,11 @@
 ## Stage 1：装机前——逐颗安全刷 ID 与防烧 EEPROM（免 `pypot`！）
 
 > **严禁先装进机身再改 ID！每次只能插 1 颗新舵机！**  
-> 本仓库已提供纯 `pyserial` 安全刷机脚本 [configure_servo_safe.py](deploy/configure_servo_safe.py)，自带**多舵机防误刷急停保护**，一次性写入全部防烧保护寄存器并强制 **`Lock(55) = 1`** 重新上锁：
-> - `P=25, D=0, I=0`（精准匹配 XML `kp=13.37`）、`Return_Delay(7)=0`、`Mode(33)=0`、`Homing_Offset(31)=0`
-> - `Max_Temp(13)=70℃`、`Min_Voltage(15)=4.5V`（防起立瞬跌 5.18V 误关断）、`Max_Voltage(14)=9.0V`（防误插 3S 烧舵机）
-> - `Unloading_Condition(19)=44`（启用过温+过流+过载保护）、`Overload_Torque(36)=80%`、`Protection_Time(35)=1.5s`、`Protective_Torque(34)=20%`（触发后降额保命，绝不反写 90%！）、`Protection_Current(28)=600 (3.90A)`
-> - 刷完自动温和转到 **`2048` 机械中心零位** 后立刻自动卸力（`Torque OFF`），防长期通电憋热！
+> 本仓库已提供纯 `pyserial` 安全刷机与只读核账脚本 [configure_servo_safe.py](deploy/configure_servo_safe.py)，支持**先只读导出全量寄存器（`--dump-all`）**、自带**多舵机防误刷急停保护**，一次性写入全部防烧保护寄存器并强制 **`Lock(55) = 1`** 重新上锁：
+> - `P=25, D=0, I=0`（精准匹配 XML `kp=13.37`）、`Mode(33)=0`、`Homing_Offset(31)=0`（默认只读不写 `Addr 7`，避免与现行 STS Reserved 冲突）
+> - `Max_Temp(13)=70℃`（软件侧提前至 **`65℃`** 主动全轴优雅卸力）、`Min_Voltage(15)=5.0V`（`≥2.5V/节` 且躲过 `5.18V` 起立瞬跌）、`Max_Voltage(14)=9.0V`（防误插 3S 烧舵机）
+> - `Unloading_Condition(19)=46`（启用编码器故障 + 过温 + 过流 + 过载保护）、`Overload_Torque(36)=80%`、`Protection_Time(35)=1.5s`、`Protective_Torque(34)=20%`（触发后降额保命，绝不反写 90%！）、`Protection_Current(28)=500 (3.25A)`（严守官方 STS 表建议上限，并回读打印 `Phase(18) BIT2` 速度单位与 `Overcurrent_Time(38)`）
+> - 刷完自动温和转到 **`2048` 机械中心零位** 后立刻自动卸力（`Torque OFF`）；装机后补刷参数可加 `--keep-limits` 防覆盖硬件角度限位！
 
 ### 14 路关节与 ID 对照表
 
@@ -57,11 +57,14 @@
 
 ### 交互式逐颗刷写命令（电脑或树莓派均可跑，只需装 `pyserial`）
 ```bash
+# 方式 0（上电前必做！纯只读核账，零写入零上力矩，核对 Phase BIT2 速度单位/限位/电流/温度）：
+python deploy/configure_servo_safe.py --dump-all --port /dev/ttyServo --json-out ~/servo_snapshot.json
+
 # 方式 1（推荐）：交互式引导依次刷完全身 14 颗（每颗单独插拔，刷完归零立刻套舵盘+贴 ID 标签）
 python deploy/configure_servo_safe.py --batch --port /dev/ttyServo   # Windows 换成 COMx
 
-# 方式 2：单颗补刷指定关节或 ID
-python deploy/configure_servo_safe.py --joint left_knee --port /dev/ttyServo
+# 方式 2：单颗补刷指定关节或 ID（装机后若已刷硬件限位，请加 --keep-limits）
+python deploy/configure_servo_safe.py --joint left_knee --port /dev/ttyServo --keep-limits
 ```
 
 ---
@@ -145,8 +148,11 @@ python deploy/pi_run_duck.py --config ~/duck_config.json --port /dev/ttyServo --
 python deploy/pi_run_duck.py --config ~/duck_config.json --port /dev/ttyServo --web
 ```
 
-**4 步安全验收节奏**：
-1. **悬空确认软上电**：连上手机网页 `http://<树莓派IP或192.168.4.1>:8080`，确认顶部电量/温度/50Hz 绿灯，拎起鸭子点 `▶ 恢复控制`，观察 `0.6s` RAM 力矩渐进建力丝滑无猛抽；
-2. **厚海绵垫纯起立 (`--standup-only`)**：将鸭子俯卧放在厚瑜伽垫/海绵垫上，点 `▶ 恢复控制` 验证 `~1.3~1.8s` 稳健起身且静止零抖；连续 5 次后看手机顶部温度（应 `< 50℃`）；
-3. **仰卧翻身复核**：若未装二期配件，先确认头壳已贴 `70~90g` 配重，在手机网页手动打开 `🔄 翻身:开`（`--standup-only` 首飞默认关闭 FLIP 防误甩腿）后再仰卧测试路线 A `FLIP → STANDUP`；若卡住超过 2 轮（或 10s）会自动熔断卸力绝不死滚烧机；
-4. **解锁全向行走**：在网页点关闭 `🔒 仅起立`，保持 **`🛡️25% 首飞挡`** 轻推摇杆验证直行/慢转/横移/倒退，逐步提挡；紧急时拍大红 **`■ E-STOP 卸力`** 会立即安全卸力（直立态先执行 MuJoCo 实证平衡前蹲软着陆再 `Torque OFF`，倾斜/倒地态 `0 ms` 瞬断力矩），横竖屏均会弹出醒目红色故障提示条。
+**A → B → C → D 四级分级上电安全检查表（强烈建议逐级勾选，绝不跳步直接丢地上跑）**：
+- **A. 只读核账（零力矩）**：运行 `configure_servo_safe.py --dump-all --json-out ~/servo_snapshot.json` 核对 14 颗 `ID`、`Phase(18) BIT2`（全机必须一致，`pi_run_duck.py` 启动会自动校验）、`PID=25/0/0`、`ProtCurr=500`、`Unload=46`、`Lock=1`；实物整机称重与 `2.107 kg` 核对。
+- **B. 电气与机械手检（断电）**：确认操作者伸手即可断开主电源（不只靠追着拔 XT30）；接 8.4V 空载 + 假负载复测 5V 模块确为 `5.00V ± 0.15V`；断电手动轻推 14 轴全行程确认无顶壳、跨颈线束转满 `±160°` 无拉扯。
+- **C. 限流单轴台架 → 整机悬空**：首飞使用独立 AP + **自定义 8 位以上强密码**（`sudo bash deploy/wifi_ap_switch.sh ap OpenDuck-V2 <强密码>`），保持 `--backend pyserial --standup-only --start-paused`（网页已硬锁禁用 FLIP 且单控制者防抢控）；悬空点 `▶ 恢复控制` 验证 0.6s 丝滑建力、50Hz 稳定且无单轴缺帧报警。
+- **D. 支撑下地 → 短时纯起立 → 解锁行走**：
+  1. 先轻托机身在厚瑜伽垫/海绵垫上验证 `--standup-only` 俯卧起立（`~1.3~1.8s` 稳健起身），连续 3~5 次后检查顶部最高温度（软件会在 `≥65℃` 自动提前卸力）；
+  2. 确认无异常后再退出 `--standup-only` 复核带配重的仰卧 `FLIP → STANDUP`（卡住超 2 轮自动熔断）；
+  3. 最后以 **`🛡️25% 首飞挡`** 轻推摇杆验证直行/慢转/横移/倒退，逐步提挡；紧急时拍大红 **`■ E-STOP 卸力`**（对所有已连客户端永远最高优先级生效）立刻安全卸力。

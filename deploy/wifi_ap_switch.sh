@@ -34,6 +34,10 @@ case "$MODE" in
       echo "[错误] Wi-Fi WPA2 密码长度必须 >= 8 位。"
       exit 1
     fi
+    if [ "$AP_PSK" = "openduck123" ]; then
+      echo "[安全提示] 正在使用公开默认密码 openduck123！实机户外首飞强烈建议指定专属强密码："
+      echo "           sudo bash $0 ap ${AP_SSID} <你的8位以上强密码>"
+    fi
     # Ignore SIGHUP so cutting over from SSH Wi-Fi never aborts the script mid-configuration!
     trap '' HUP
     echo ">>> 正在预配置 ${IFACE} 2.4GHz 热点 ${AP_SSID} (${AP_IP}) 并原子拉起..."

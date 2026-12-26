@@ -30,7 +30,7 @@ try:
 except ImportError:
     class _Button:
         def __init__(self) -> None:
-            self.last_pressed_time = time.time()
+            self.last_pressed_time = 0.0
             self.timeout = 0.2
             self.is_pressed = False
             self.triggered = False
@@ -223,6 +223,7 @@ class WebController:
         self._pulse_buttons: Set[str] = set()
         self._last_rx_mono = 0.0
         self._active_client_id: Optional[int] = None
+        self._owner_lease_s: float = 2.0
         self._next_client_id = 1
         self._watchdog_tripped = False
         self._rx_count = 0
@@ -256,6 +257,7 @@ class WebController:
             "torque_on": True,
             "standup_only": False,
             "allow_flip": True,
+            "owner_client_id": None,
         }
         # Extra non-XBox hooks (e.g. preview fall trigger or explicit mode requests)
         self._pending_actions: Set[str] = set()
@@ -324,6 +326,7 @@ class WebController:
             self._telemetry["speed_limit"] = self._speed_limit
             self._telemetry["watchdog_tripped"] = self._watchdog_tripped
             self._telemetry["clients"] = len(self._clients)
+            self._telemetry["owner_client_id"] = self._active_client_id
             self._telemetry["audio_target"] = self._audio_target
             self._telemetry["sound_pool"] = self._sound_pool
             self._telemetry["auto_sfx"] = self._auto_sfx
@@ -463,6 +466,14 @@ class WebController:
     # Message Parsing (Browser -> Duck)
     # ------------------------------------------------------------------
 
+    def _can_control_locked(self, cid: int, now: float) -> bool:
+        """Single-operator lease: prevents a second bystander browser from hijacking joysticks."""
+        if self._active_client_id is None or self._active_client_id == cid:
+            return True
+        if self._active_client_id not in self._clients:
+            return True
+        return (now - self._last_rx_mono) > self._owner_lease_s
+
     def _handle_client_json(self, session: _WebClientSession, raw_text: str) -> Optional[str]:
         try:
             msg = json.loads(raw_text)
@@ -477,8 +488,18 @@ class WebController:
         if mtype == "ping":
             return json.dumps({"type": "pong", "ts": msg.get("ts", 0), "server_t": round(now, 4)})
 
+        if mtype == "take_control":
+            with self._lock:
+                if self._active_client_id != session.cid:
+                    self._zero_motion_locked()
+                    self._active_client_id = session.cid
+                    self._last_rx_mono = now
+            return json.dumps({"type": "control_granted", "owner_client_id": session.cid})
+
         if mtype == "cmd":
             with self._lock:
+                if not self._can_control_locked(session.cid, now):
+                    return json.dumps({"type": "spectator", "owner_client_id": self._active_client_id})
                 self._active_client_id = session.cid
                 self._last_rx_mono = now
                 self._watchdog_tripped = False
@@ -537,10 +558,14 @@ class WebController:
             name = str(msg.get("name", ""))
             action = str(msg.get("action", "tap"))  # tap | down | up
             sound_reply: Optional[str] = None
+            is_emergency = name in ("estop", "torque_off", "A")
             with self._lock:
-                self._active_client_id = session.cid
-                self._last_rx_mono = now
-                self._watchdog_tripped = False
+                if not is_emergency and not self._can_control_locked(session.cid, now):
+                    return json.dumps({"type": "spectator", "owner_client_id": self._active_client_id})
+                if not is_emergency:
+                    self._active_client_id = session.cid
+                    self._last_rx_mono = now
+                    self._watchdog_tripped = False
                 if name in self._held_buttons:
                     if action == "down":
                         self._held_buttons[name] = True
@@ -837,6 +862,7 @@ class WebController:
             with self._lock:
                 self._clients.pop(cid, None)
                 if self._active_client_id == cid:
+                    self._active_client_id = None
                     self._zero_motion_locked()
             try:
                 writer.close()
