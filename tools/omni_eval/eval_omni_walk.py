@@ -7,7 +7,7 @@ import numpy as np
 import mujoco
 import onnxruntime as ort
 
-ROOT = Path(r"E:\duck-lab")
+ROOT = Path(__file__).resolve().parent.parent.parent
 XML_DIR = ROOT / "native" / "xmls"
 ONNX = Path(sys.argv[1]) if len(sys.argv) > 1 else (ROOT / "policy_openduck_walk_omni_v11_s18_model_7600.onnx")
 

@@ -22,7 +22,7 @@ from types import SimpleNamespace
 import mujoco
 import numpy as np
 
-sys.path.insert(0, r"E:\duck-lab\tools")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import sim_standup_and_walk as S  # noqa: E402
 
 TRIALS = int(os.environ.get("TRIALS", "5"))
@@ -252,10 +252,15 @@ def main():
 
     # (e) web controller: full stick in head mode maps onto the controller's soft limits
     try:
-        sys.path.insert(0, str(Path(S.ROOT) / "Open_Duck_Mini_Runtime" / "mini_bdx_runtime"))
-        from mini_bdx_runtime.web_controller import WebController
+        from web_teleop.web_controller import WebController
     except ImportError:
-        print("SKIP web controller range (Open_Duck_Mini_Runtime not present)")
+        try:
+            sys.path.insert(0, str(Path(S.ROOT) / "Open_Duck_Mini_Runtime" / "mini_bdx_runtime"))
+            from mini_bdx_runtime.web_controller import WebController
+        except ImportError:
+            WebController = None
+    if WebController is None:
+        print("SKIP web controller range (web_controller not present)")
         total -= 1
     else:
         web = WebController(host="127.0.0.1", port=0)

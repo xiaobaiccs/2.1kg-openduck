@@ -1,6 +1,6 @@
 # Open Duck Mini V2 从零装机到真机双策略部署全流程指南（防烧除雷终版）
 
-> **适用前提**：已按最新版 [OpenDuckMini_v2_完整硬件采购与打印清单.md](file:///e:/duck-lab/OpenDuckMini_v2_完整硬件采购与打印清单.md) 备齐 14 颗 `STS3215-C001 (7.4V 1:345)`、点焊 `2S1P VTC6 (30A/60A BMS + XT30)`、迷你分电板 PDB、`5V 自动升降压`、双 `1000μF` 电容、Pi Zero 2WH + 散热片、微雪 CH343 转接板、`GY-BNO085 / BNO055` IMU 与 `42 / 44` 件 PLA+TPU 打印件。  
+> **适用前提**：已按最新版 [OpenDuckMini_v2_完整硬件采购与打印清单.md](OpenDuckMini_v2_完整硬件采购与打印清单.md) 备齐 14 颗 `STS3215-C001 (7.4V 1:345)`、点焊 `2S1P VTC6 (30A/60A BMS + XT30)`、迷你分电板 PDB、`5V 自动升降压`、双 `1000μF` 电容、Pi Zero 2WH + 散热片、微雪 CH343 转接板、`GY-BNO085 / BNO055` IMU 与 `42 / 44` 件 PLA+TPU 打印件。  
 > **目标**：零烧板、零烧电机、零顶壳完成组装与标定，把 **`policy_openduck_v12d_l4.onnx`（俯卧起立 + 路线 A 仰卧翻身）** 与 **`policy_openduck_walk_omni_v11_s18_model_7600.onnx`（51D 全向高抬腿行走）** 部署到真机，并通过手机浏览器无线遥控（含户外 AP `http://192.168.4.1:8080`）。
 
 ---
@@ -8,10 +8,10 @@
 ## 总览流程（按先后顺序，切勿跳步）
 
 1. **Stage 0**：零件/电池/配重核对与 3D 打印件埋铜螺母
-2. **Stage 1**：**装机前**用免 `pypot` 脚本 [configure_servo_safe.py](file:///e:/duck-lab/deploy/configure_servo_safe.py) 逐颗刷 ID + 全套防烧 EEPROM 并归零装舵盘
+2. **Stage 1**：**装机前**用免 `pypot` 脚本 [configure_servo_safe.py](deploy/configure_servo_safe.py) 逐颗刷 ID + 全套防烧 EEPROM 并归零装舵盘
 3. **Stage 2**：机械组装 + **强弱电 Y 型分流接线** + **躯干装 IMU / 头部装树莓派与配重**
-4. **Stage 3**：树莓派 Zero 2WH 烧录系统并运行一键除雷脚本 [setup_pi.sh](file:///e:/duck-lab/deploy/setup_pi.sh)
-5. **Stage 4**：运行 **5 步防撞体检与标定巫师** [preflight_wizard.py](file:///e:/duck-lab/deploy/preflight_wizard.py)（含动态 IMU 符号 + 14 轴悬空微动核验 + 可选硬件角度限位）
+4. **Stage 3**：树莓派 Zero 2WH 烧录系统并运行一键除雷脚本 [setup_pi.sh](deploy/setup_pi.sh)
+5. **Stage 4**：运行 **5 步防撞体检与标定巫师** [preflight_wizard.py](deploy/preflight_wizard.py)（含动态 IMU 符号 + 14 轴悬空微动核验 + 可选硬件角度限位）
 6. **Stage 5**：海绵垫 `--standup-only --start-paused` 首飞验收 → 解锁全向行走与手机遥控
 
 ---
@@ -37,7 +37,7 @@
 ## Stage 1：装机前——逐颗安全刷 ID 与防烧 EEPROM（免 `pypot`！）
 
 > **严禁先装进机身再改 ID！每次只能插 1 颗新舵机！**  
-> 本仓库已提供纯 `pyserial` 安全刷机脚本 [configure_servo_safe.py](file:///e:/duck-lab/deploy/configure_servo_safe.py)，自带**多舵机防误刷急停保护**，一次性写入全部防烧保护寄存器并强制 **`Lock(55) = 1`** 重新上锁：
+> 本仓库已提供纯 `pyserial` 安全刷机脚本 [configure_servo_safe.py](deploy/configure_servo_safe.py)，自带**多舵机防误刷急停保护**，一次性写入全部防烧保护寄存器并强制 **`Lock(55) = 1`** 重新上锁：
 > - `P=25, D=0, I=0`（精准匹配 XML `kp=13.37`）、`Return_Delay(7)=0`、`Mode(33)=0`、`Homing_Offset(31)=0`
 > - `Max_Temp(13)=70℃`、`Min_Voltage(15)=4.5V`（防起立瞬跌 5.18V 误关断）、`Max_Voltage(14)=9.0V`（防误插 3S 烧舵机）
 > - `Unloading_Condition(19)=44`（启用过温+过流+过载保护）、`Overload_Torque(36)=80%`、`Protection_Time(35)=1.5s`、`Protective_Torque(34)=20%`（触发后降额保命，绝不反写 90%！）、`Protection_Current(28)=600 (3.90A)`
@@ -68,7 +68,7 @@ python deploy/configure_servo_safe.py --joint left_knee --port /dev/ttyServo
 
 ## Stage 2：机械组装与强弱电 Y 型分流接线
 
-按 [assembly_guide.md](file:///e:/duck-lab/Open_Duck_Mini/docs/assembly_guide.md) 机械总装，但**严格执行以下 4 条电路与安装位置红线**：
+按 [assembly_guide.md](Open_Duck_Mini/docs/assembly_guide.md) 机械总装，但**严格执行以下 4 条电路与安装位置红线**：
 
 1. **⚠️ 部件空间安装位置红线（严禁装错舱位！）**：
    - **躯干 (`trunk_assembly`) 装入**：`2S1P VTC6` 电池包、迷你 4 路分电板 PDB、`5V 自动升降压模块`、微雪 `Bus Servo Adapter (A)`、以及 **`GY-BNO085 / GY-BNO055` IMU**（⚠️ **IMU 必须固定在躯干，严禁装进可转动的头部**，否则一转头 `±143°` 策略立刻误判翻车暴冲！）。

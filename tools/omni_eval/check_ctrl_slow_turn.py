@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 import numpy as np
 
-sys.path.insert(0, r"E:\duck-lab\tools")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from sim_standup_and_walk import DualPolicyDuckController  # noqa: E402
 
 walk = sys.argv[1] if len(sys.argv) > 1 else None

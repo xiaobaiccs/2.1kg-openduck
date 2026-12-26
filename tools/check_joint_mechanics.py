@@ -17,7 +17,8 @@ def load_scene(xml_dir: Path, scene_name: str):
 
 
 def main():
-    xml_dir = Path("/mnt/e/duck-lab/native/xmls")
+    root = Path(__file__).resolve().parent.parent
+    xml_dir = root / "native" / "xmls"
     m = load_scene(xml_dir, "scene_standup_flat.xml")
     d = mujoco.MjData(m)
     home = m.keyframe("home")
@@ -115,10 +116,6 @@ def main():
             f"  neck_pitch={neck_cmd:+.2f}rad: z {z0:.4f} -> {d2.qpos[2]:.4f}m (dz={1000*(d2.qpos[2]-z0):+5.1f}mm), "
             f"u={u:+.3f}, peak_neck_tau={peak_neck:.2f}Nm"
         )
-
-    arch = Path("/mnt/e/Gemini文件/gemini生成/2026-12-02_鸭子起立物理训练")
-    arch.mkdir(parents=True, exist_ok=True)
-    shutil.copy2("/mnt/e/duck-lab/tools/check_joint_mechanics.py", arch / "check_joint_mechanics.py")
 
 
 if __name__ == "__main__":

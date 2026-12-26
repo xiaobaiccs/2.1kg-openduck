@@ -22,12 +22,12 @@ def eval_policy(
     n_prone: int = 20,
     n_stand: int = 5,
     seconds: float = 6.0,
-    xml_dir_path: str = "/mnt/e/duck-lab/native/xmls",
+    xml_dir_path: str = "",
     gif_path: str = "",
     slew: float = 0.075,
     delay_ticks: int = 1,
 ):
-    xml_dir = Path(xml_dir_path)
+    xml_dir = Path(xml_dir_path) if xml_dir_path else (Path(__file__).resolve().parent.parent / "native" / "xmls")
     m = load_scene(xml_dir, "scene_standup_flat.xml")
     m.opt.timestep = 0.002
     decimation = 10
@@ -183,11 +183,12 @@ def eval_policy(
 
 
 if __name__ == "__main__":
+    _root = Path(__file__).resolve().parent.parent
     p = argparse.ArgumentParser()
-    p.add_argument("--onnx", default="/mnt/e/duck-lab/policy_openduck_v12d_l4.onnx")
+    p.add_argument("--onnx", default=str(_root / "policy_openduck_v12d_l4.onnx"))
     p.add_argument("--prone", type=int, default=20)
     p.add_argument("--stand", type=int, default=5)
-    p.add_argument("--xml-dir", default="/mnt/e/duck-lab/native/xmls")
+    p.add_argument("--xml-dir", default=str(_root / "native" / "xmls"))
     p.add_argument("--gif", default="")
     p.add_argument("--slew", type=float, default=0.075)
     p.add_argument("--delay", type=int, default=1)

@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import mujoco
 
-sys.path.insert(0, r"E:\duck-lab\tools")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from sim_standup_and_walk import DEFAULT_WALK_ONNX, DualPolicyDuckController  # noqa: E402
 
 ONNX = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_WALK_ONNX

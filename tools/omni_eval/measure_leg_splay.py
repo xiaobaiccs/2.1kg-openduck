@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 import numpy as np
 
-sys.path.insert(0, r"e:\duck-lab\tools")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import sim_standup_and_walk as ssw
 
 

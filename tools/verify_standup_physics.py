@@ -280,7 +280,8 @@ def run_torque_feasibility(m):
 
 
 def main():
-    xml_dir = Path("/mnt/e/duck-lab/native/xmls")
+    root = Path(__file__).resolve().parent.parent
+    xml_dir = root / "native" / "xmls"
     out_xml = build_standup_xml(xml_dir)
     print("Built:", out_xml)
 
@@ -289,19 +290,6 @@ def main():
     run_drop_checks(m_old, "OLD open_duck_mini_v2.xml (capsules, condim=1, iters=1)")
     run_drop_checks(m_new, "NEW open_duck_mini_v2_standup.xml (STL hulls, condim=3, iters=15)")
     run_torque_feasibility(m_new)
-
-    # Incremental single-file archive (never delete directory)
-    arch = Path("/mnt/e/Gemini文件/gemini生成/2026-12-02_鸭子起立物理训练")
-    arch.mkdir(parents=True, exist_ok=True)
-    for p in [
-        out_xml,
-        xml_dir / "scene_standup_flat.xml",
-        Path("/mnt/e/duck-lab/sim_native.py"),
-        Path("/mnt/e/duck-lab/tools/verify_standup_physics.py"),
-    ]:
-        if p.exists():
-            shutil.copy2(p, arch / p.name)
-    print("\nIncrementally archived generated files to:", arch)
 
 
 if __name__ == "__main__":

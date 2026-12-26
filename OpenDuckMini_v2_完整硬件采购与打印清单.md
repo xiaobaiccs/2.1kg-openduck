@@ -1,7 +1,7 @@
 # Open Duck Mini V2 完整硬件采购与 3D 打印清单（终版除雷 · 含价格、渠道与实测避坑）
 
-> 对应已通过 1:1 硬件数字孪生验证策略：[policy_openduck_v12d_l4.onnx](file:///e:/duck-lab/policy_openduck_v12d_l4.onnx)（51D 俯卧起立 + 路线 A 仰卧翻身）+ [policy_openduck_walk_omni_v11_s18_model_7600.onnx](file:///e:/duck-lab/policy_openduck_walk_omni_v11_s18_model_7600.onnx)（51D 全向高抬腿行走）+ [pi_run_duck.py](file:///e:/duck-lab/deploy/pi_run_duck.py)（纯 `pyserial` 防烧总线驱动 + 手机网页无线遥控 + 魔性音效）  
-> 同款可编辑 Excel 表格：[OpenDuckMini_v2_硬件采购与打印清单.xlsx](file:///e:/duck-lab/OpenDuckMini_v2_硬件采购与打印清单.xlsx) | 全链路 27 项隐患排查手册：[OpenDuckMini_v2_真机部署全链路隐患排查与整改手册.md](file:///e:/duck-lab/OpenDuckMini_v2_真机部署全链路隐患排查与整改手册.md)
+> 对应已通过 1:1 硬件数字孪生验证策略：[policy_openduck_v12d_l4.onnx](policy_openduck_v12d_l4.onnx)（51D 俯卧起立 + 路线 A 仰卧翻身）+ [policy_openduck_walk_omni_v11_s18_model_7600.onnx](policy_openduck_walk_omni_v11_s18_model_7600.onnx)（51D 全向高抬腿行走）+ [pi_run_duck.py](deploy/pi_run_duck.py)（纯 `pyserial` 防烧总线驱动 + 手机网页无线遥控 + 魔性音效）  
+> 同款可编辑 Excel 表格：[OpenDuckMini_v2_硬件采购与打印清单.xlsx](OpenDuckMini_v2_硬件采购与打印清单.xlsx) | 全链路 27 项隐患排查手册：[OpenDuckMini_v2_真机部署全链路隐患排查与整改手册.md](OpenDuckMini_v2_真机部署全链路隐患排查与整改手册.md)
 
 ---
 

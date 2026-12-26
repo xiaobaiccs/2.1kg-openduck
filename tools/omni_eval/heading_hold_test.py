@@ -16,7 +16,7 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
-sys.path.insert(0, r"E:\duck-lab\tools")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import sim_standup_and_walk as S  # noqa: E402
 
 LONG_SECONDS = float(os.environ.get("LONG_SECONDS", "20"))

@@ -1,9 +1,14 @@
 @echo off
 chcp 65001 >nul
-echo 正在启动 Open Duck Mini V2 手机网页遥控界面预览服务...
-echo 启动后将自动在电脑浏览器打开，同时终端会打印手机同局域网访问地址。
-set "TARGET=%~dp0tools\web_teleop_preview.py"
-if not exist "%TARGET%" set "TARGET=%~dp0web_teleop_preview.py"
-if not exist "%TARGET%" set "TARGET=E:\duck-lab\tools\web_teleop_preview.py"
-E:\python311\python.exe "%TARGET%" --open
+setlocal
+echo ================================================================
+echo   Open Duck Mini V2 · 手机网页遥控界面独立预览（免 3D 引擎）
+echo ================================================================
+echo 启动后自动在电脑浏览器打开，按 F12 切手机横屏预览真机手感；
+echo 同一局域网手机也可直接访问终端打印的局域网地址。
+echo ================================================================
+set "DUCK_MODE=web"
+set "DUCK_SCRIPT=tools\web_teleop_preview.py"
+set "DUCK_ARGS=--open"
+call "%~dp0tools\_run_sim.bat"
 pause

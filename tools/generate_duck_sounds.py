@@ -5,9 +5,9 @@ Acoustic model inspired by:
   - celphase/duck-pond (syrinx pulse train with subharmonic period-doubling + dynamic bill formants)
   - delimitry/r2d2_sound (FM droid chirps mixed with duck vocal tract resonances)
 
-Generates 16-bit PCM mono 44.1 kHz WAV files into both:
-  - e:\duck-lab\web_teleop\sounds\                      (tracked in main git repo)
-  - e:\duck-lab\Open_Duck_Mini_Runtime\mini_bdx_runtime\assets\ (auto-loaded by robot Sounds)
+Generates 16-bit PCM mono 44.1 kHz WAV files into:
+  - <repo_root>/web_teleop/sounds/                               (tracked in main git repo)
+  - <repo_root>/Open_Duck_Mini_Runtime/mini_bdx_runtime/assets/  (optional, if present)
 """
 
 from __future__ import annotations

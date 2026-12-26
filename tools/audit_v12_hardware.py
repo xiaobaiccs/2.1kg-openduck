@@ -185,7 +185,7 @@ def run_eval(
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--onnx", required=True)
-    ap.add_argument("--xml-dir", default="/mnt/e/duck-lab/native/xmls")
+    ap.add_argument("--xml-dir", default=str(Path(__file__).resolve().parent.parent / "native" / "xmls"))
     ap.add_argument("--slew", type=float, default=0.075)
     ap.add_argument("--trials", type=int, default=20)
     args = ap.parse_args()

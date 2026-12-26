@@ -1,6 +1,6 @@
 # Open Duck Mini V2 真机部署全链路隐患排查、检验过程与整改手册
 
-> **适用项目**：`e:\duck-lab`（`v12d_l4` 51D 俯卧起立 + 路线 A 仰卧翻身 + `omni_v11_s18_model_7600` 51D 全向高抬腿行走 + 树莓派 Zero 2W 手机网页无线遥控）  
+> **适用项目**：Open Duck Mini V2（`v12d_l4` 51D 俯卧起立 + 路线 A 仰卧翻身 + `omni_v11_s18_model_7600` 51D 全向高抬腿行走 + 树莓派 Zero 2W 手机网页无线遥控）  
 > **文档定位**：完整记录从「初版部署方案」→「1:1 选定硬件数字孪生压降测试」→「第一轮架构交叉审查」→「第二轮固件寄存器/串口协议/物理配重深挖复核」→「动手前第三轮终审实测」→「第四轮新手开箱+红队实测」→「第五轮买件前终检 5 项兜底」全过程查出的 **45 项（27 + 13 + 5）真机致命/高危/中等隐患、实测检验过程与定版根治方案（已全部修改落盘并通过回归验证）**。
 
 ---
@@ -119,6 +119,6 @@
 
 ## 三、整改落盘文件清单（已全部完成并同步归档）
 
-1. **硬件驱动与防烧控制层**：[deploy/feetech_bus.py](file:///e:/duck-lab/deploy/feetech_bus.py)、[deploy/configure_servo_safe.py](file:///e:/duck-lab/deploy/configure_servo_safe.py)、[deploy/dual_policy_core.py](file:///e:/duck-lab/deploy/dual_policy_core.py)、[deploy/pi_run_duck.py](file:///e:/duck-lab/deploy/pi_run_duck.py)
-2. **IMU、5 步标定巫师、树莓派环境与双份网页安全层**：[deploy/pi_imu.py](file:///e:/duck-lab/deploy/pi_imu.py)、[deploy/preflight_wizard.py](file:///e:/duck-lab/deploy/preflight_wizard.py)、[deploy/setup_pi.sh](file:///e:/duck-lab/deploy/setup_pi.sh)、[deploy/requirements_pi.txt](file:///e:/duck-lab/deploy/requirements_pi.txt)、[Open_Duck_Mini_Runtime/.../web_controller.py](file:///e:/duck-lab/Open_Duck_Mini_Runtime/mini_bdx_runtime/mini_bdx_runtime/web_controller.py)、[Open_Duck_Mini_Runtime/.../web_teleop.html](file:///e:/duck-lab/Open_Duck_Mini_Runtime/mini_bdx_runtime/mini_bdx_runtime/web_teleop.html)、[web_teleop/web_controller.py](file:///e:/duck-lab/web_teleop/web_controller.py)、[web_teleop/web_teleop.html](file:///e:/duck-lab/web_teleop/web_teleop.html)
-3. **采购表、Excel 与装机指南**：[OpenDuckMini_v2_完整硬件采购与打印清单.md](file:///e:/duck-lab/OpenDuckMini_v2_完整硬件采购与打印清单.md)、[OpenDuckMini_v2_硬件采购与打印清单.xlsx](file:///e:/duck-lab/OpenDuckMini_v2_硬件采购与打印清单.xlsx)、[OpenDuckMini_v2_从零装机到双策略上机全流程指南.md](file:///e:/duck-lab/OpenDuckMini_v2_从零装机到双策略上机全流程指南.md)、[真机部署指南_v12d起立与行走切换.md](file:///e:/duck-lab/真机部署指南_v12d起立与行走切换.md)
+1. **硬件驱动与防烧控制层**：[deploy/feetech_bus.py](deploy/feetech_bus.py)、[deploy/configure_servo_safe.py](deploy/configure_servo_safe.py)、[deploy/dual_policy_core.py](deploy/dual_policy_core.py)、[deploy/pi_run_duck.py](deploy/pi_run_duck.py)
+2. **IMU、5 步标定巫师、树莓派环境与双份网页安全层**：[deploy/pi_imu.py](deploy/pi_imu.py)、[deploy/preflight_wizard.py](deploy/preflight_wizard.py)、[deploy/setup_pi.sh](deploy/setup_pi.sh)、[deploy/requirements_pi.txt](deploy/requirements_pi.txt)、[Open_Duck_Mini_Runtime/.../web_controller.py](Open_Duck_Mini_Runtime/mini_bdx_runtime/mini_bdx_runtime/web_controller.py)、[Open_Duck_Mini_Runtime/.../web_teleop.html](Open_Duck_Mini_Runtime/mini_bdx_runtime/mini_bdx_runtime/web_teleop.html)、[web_teleop/web_controller.py](web_teleop/web_controller.py)、[web_teleop/web_teleop.html](web_teleop/web_teleop.html)
+3. **采购表、Excel 与装机指南**：[OpenDuckMini_v2_完整硬件采购与打印清单.md](OpenDuckMini_v2_完整硬件采购与打印清单.md)、[OpenDuckMini_v2_硬件采购与打印清单.xlsx](OpenDuckMini_v2_硬件采购与打印清单.xlsx)、[OpenDuckMini_v2_从零装机到双策略上机全流程指南.md](OpenDuckMini_v2_从零装机到双策略上机全流程指南.md)、[真机部署指南_v12d起立与行走切换.md](真机部署指南_v12d起立与行走切换.md)

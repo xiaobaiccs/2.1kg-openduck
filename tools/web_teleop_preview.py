@@ -20,13 +20,16 @@ import webbrowser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-RUNTIME_PKG = ROOT / "Open_Duck_Mini_Runtime" / "mini_bdx_runtime"
-if not RUNTIME_PKG.is_dir():
-    RUNTIME_PKG = Path(r"E:\duck-lab\Open_Duck_Mini_Runtime\mini_bdx_runtime")
-if str(RUNTIME_PKG) not in sys.path:
-    sys.path.insert(0, str(RUNTIME_PKG))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-from mini_bdx_runtime.web_controller import WebController, get_lan_ips  # noqa: E402
+try:
+    from web_teleop.web_controller import WebController, get_lan_ips  # noqa: E402
+except ImportError:
+    RUNTIME_PKG = ROOT / "Open_Duck_Mini_Runtime" / "mini_bdx_runtime"
+    if str(RUNTIME_PKG) not in sys.path:
+        sys.path.insert(0, str(RUNTIME_PKG))
+    from mini_bdx_runtime.web_controller import WebController, get_lan_ips  # noqa: E402
 
 
 def main() -> None:

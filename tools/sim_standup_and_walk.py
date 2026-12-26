@@ -303,10 +303,13 @@ def main():
         standup_only = bool(args.standup_only)
         torque_on = True
         if args.web:
-            runtime_pkg = ROOT / "Open_Duck_Mini_Runtime" / "mini_bdx_runtime"
-            if str(runtime_pkg) not in sys.path:
-                sys.path.insert(0, str(runtime_pkg))
-            from mini_bdx_runtime.web_controller import WebController, get_lan_ips
+            try:
+                from web_teleop.web_controller import WebController, get_lan_ips
+            except ImportError:
+                runtime_pkg = ROOT / "Open_Duck_Mini_Runtime" / "mini_bdx_runtime"
+                if str(runtime_pkg) not in sys.path:
+                    sys.path.insert(0, str(runtime_pkg))
+                from mini_bdx_runtime.web_controller import WebController, get_lan_ips
 
             web = WebController(host="0.0.0.0", port=args.web_port, preview_mode=True)
             print("=" * 64)
@@ -325,23 +328,38 @@ def main():
                 webbrowser.open(f"http://127.0.0.1:{web.port}")
 
             pc_sounds: dict = {}
+            pc_sound_paths: dict = {}
+            for sdir in web.sound_dirs:
+                for wav in sorted(sdir.glob("*.wav")):
+                    if wav.name not in pc_sound_paths:
+                        pc_sound_paths[wav.name] = wav
             try:
                 import pygame
 
                 pygame.mixer.init(frequency=44100, size=-16, channels=1, buffer=512)
-                for sdir in web.sound_dirs:
-                    for wav in sorted(sdir.glob("*.wav")):
-                        if wav.name not in pc_sounds:
-                            pc_sounds[wav.name] = pygame.mixer.Sound(str(wav))
-                print(f"[Audio] PC 端已就绪，预加载 {len(pc_sounds)} 条音效", flush=True)
-            except Exception as exc:
-                print(f"[Audio] PC 端音频未启用（不影响手机端发声）: {exc}", flush=True)
+                for name, wav in pc_sound_paths.items():
+                    pc_sounds[name] = pygame.mixer.Sound(str(wav))
+                print(f"[Audio] PC 端已就绪 (pygame)，预加载 {len(pc_sounds)} 条音效", flush=True)
+            except Exception:
+                if sys.platform == "win32" and pc_sound_paths:
+                    print(f"[Audio] PC 端已就绪 (Windows 原生音频)，发现 {len(pc_sound_paths)} 条音效", flush=True)
+                else:
+                    print("[Audio] PC 端音频未启用（不影响手机/浏览器端发声）", flush=True)
 
             def _play_pc_clip(name: str) -> None:
                 snd = pc_sounds.get(name)
                 if snd is not None:
                     try:
                         snd.play()
+                        return
+                    except Exception:
+                        pass
+                wav = pc_sound_paths.get(name)
+                if wav is not None and sys.platform == "win32":
+                    try:
+                        import winsound
+
+                        winsound.PlaySound(str(wav), winsound.SND_FILENAME | winsound.SND_ASYNC)
                     except Exception:
                         pass
         else:
