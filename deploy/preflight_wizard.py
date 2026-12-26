@@ -451,8 +451,8 @@ def main() -> None:
                 q_hold = st_cur.q.copy()
                 if bus.pkt is not None:
                     bus.set_torque_limit_ram(280)  # Gentle 28% RAM torque limit
-                    from deploy.feetech_bus import REG_GOAL_POSITION, REG_TORQUE_ENABLE, rad_to_ticks
-                    bus.pkt.sync_write_u16(bus.ids, REG_GOAL_POSITION, [rad_to_ticks(float(r)) for r in (q_hold + bus.offsets)])
+                    from deploy.feetech_bus import REG_GOAL_POSITION, REG_TORQUE_ENABLE
+                    bus.pkt.sync_write_u16(bus.ids, REG_GOAL_POSITION, [max(0, min(4095, int(t))) for t in st_cur.raw_pos])
                     bus.pkt.sync_write_u8(bus.ids, REG_TORQUE_ENABLE, [1] * 14)
                 bus.torque_enabled = True
 

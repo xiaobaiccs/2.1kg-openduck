@@ -532,6 +532,8 @@ class UnifiedFeetechBus:
         if not self.torque_enabled:
             return False
         raw_rad = np.asarray(q_target14, dtype=np.float64) + self.offsets
+        if not np.all(np.isfinite(raw_rad)):
+            return False
         try:
             if self.pkt is not None:
                 # Clamp strictly inside [35, 4060] to stay clear of the 0/4095 single-turn magnetic wrap seam
@@ -601,7 +603,8 @@ class UnifiedFeetechBus:
             print(f"[HWI] 在卸力态修正了 {n_fixed} 颗舵机的 EEPROM PID -> ({self.kp},{self.kd},{self.ki}) 并已重锁 Lock=1", flush=True)
 
         if self.pkt is not None:
-            raw_ticks = [rad_to_ticks(float(r)) for r in (q_now + self.offsets)]
+            # Lock directly onto raw 12-bit encoder ticks read from servos (zero rad<->tick wrap-around whip!)
+            raw_ticks = [max(0, min(4095, int(t))) for t in st0.raw_pos]
             self.pkt.sync_write_u16(self.ids, REG_GOAL_POSITION, raw_ticks)
             self.pkt.sync_write_u16(self.ids, REG_TORQUE_LIMIT, [200] * 14)
             self.pkt.sync_write_u8(self.ids, REG_TORQUE_ENABLE, [1] * 14)

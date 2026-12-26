@@ -82,6 +82,22 @@ STALL_WALK_TICKS = 40      # 0.80 s @ 50 Hz
 STALL_STAND_ERR_RAD = 0.65
 STALL_STAND_TICKS = 60     # 1.20 s @ 50 Hz
 STALL_VEL_QUIET_RAD_S = 0.25
+LOOP_OVERRUN_CUTOFF_S = 0.100  # Single-tick > 100 ms (< 10 Hz)
+LOOP_OVERRUN_TICKS = 3         # 3 consecutive overrun ticks -> immediate limp
+
+_FEETECH_ALARM_BITS = (
+    (0x01, "电压"),
+    (0x02, "传感器"),
+    (0x04, "过温"),
+    (0x08, "过流"),
+    (0x10, "角度"),
+    (0x20, "过载"),
+)
+
+
+def _decode_servo_alarm(err_byte: int) -> str:
+    flags = [lbl for bit, lbl in _FEETECH_ALARM_BITS if (err_byte & bit)]
+    return "+".join(flags) if flags else f"未知(0x{err_byte:02X})"
 
 
 class _AplaySounds:
@@ -171,7 +187,9 @@ def main() -> None:
     expr = cfg.get("expression_features", {})
     paused = bool(args.start_paused or cfg.get("start_paused", False))
     standup_only = bool(args.standup_only)
-    allow_flip = not bool(args.no_flip)
+    allow_flip = (not bool(args.no_flip)) and (not standup_only)
+    if standup_only and not args.no_flip:
+        print("[Safety] --standup-only 首飞安全模式已自动禁用仰卧 FLIP 甩腿反射（如需复测仰卧请在网页手动开启 🔄 翻身）。", flush=True)
 
     dt = 1.0 / float(args.control_hz)
     print("=" * 72)
@@ -333,6 +351,8 @@ def main() -> None:
     consecutive_uart_drops = 0
     low_volt_ticks = 0
     idle_low_volt_ticks = 0
+    overrun_ticks = 0
+    prev_active_tick_t: Optional[float] = None
     stall_ticks = np.zeros(14, dtype=np.int32)
     q_prev_valid: Optional[np.ndarray] = q_init.copy()
     raw_pos_prev_valid: Optional[np.ndarray] = raw_pos_init.copy()
@@ -347,9 +367,11 @@ def main() -> None:
     loop_hz_ema = float(args.control_hz)
 
     def _reset_watchdogs(q_ref: np.ndarray, raw_pos_ref: Optional[np.ndarray] = None) -> None:
-        nonlocal consecutive_uart_drops, low_volt_ticks, q_prev_valid, raw_pos_prev_valid, fault_msg
+        nonlocal consecutive_uart_drops, low_volt_ticks, overrun_ticks, prev_active_tick_t, q_prev_valid, raw_pos_prev_valid, fault_msg
         consecutive_uart_drops = 0
         low_volt_ticks = 0
+        overrun_ticks = 0
+        prev_active_tick_t = None
         stall_ticks[:] = 0
         q_prev_valid = q_ref.copy()
         raw_pos_prev_valid = (bus._last_raw_pos.copy() if raw_pos_ref is None else raw_pos_ref.copy())
@@ -421,7 +443,9 @@ def main() -> None:
                     bus.soft_land_and_limp(pg)
                 if "toggle_standup_only" in actions:
                     standup_only = not standup_only
-                    print(f"[Safety] 仅起立不走安全锁 -> {standup_only}", flush=True)
+                    if standup_only:
+                        core.allow_flip = False
+                    print(f"[Safety] 仅起立不走安全锁 -> {standup_only} (allow_flip={core.allow_flip})", flush=True)
                 if "toggle_flip" in actions:
                     if low_batt_flip_locked and not core.allow_flip:
                         print("[Safety] 当前电量偏低 (<6.8V)，已锁定禁止开启仰卧 FLIP！", flush=True)
@@ -443,6 +467,9 @@ def main() -> None:
                 _trigger_fault_limp(f"IMU 数据超时 ({imu_age:.2f}s > 0.40s)，紧急软卸力！")
 
             if not paused and bus.torque_enabled:
+                active_gap_s = (t0 - prev_active_tick_t) if prev_active_tick_t is not None else 0.0
+                prev_active_tick_t = t0
+
                 st_bus = bus.read_state(min_valid=12)
                 if st_bus is None:
                     consecutive_uart_drops += 1
@@ -457,6 +484,16 @@ def main() -> None:
                     battery_v = st_bus.min_voltage_v
                 if st_bus.max_temp_c is not None:
                     max_temp_c = st_bus.max_temp_c
+
+                # Guard 0: Hardware servo error/alarm bit (any servo trips internal fault -> immediate 14-axis limp!)
+                alarm_mask = st_bus.valid_mask & (st_bus.errors != 0)
+                if np.any(alarm_mask):
+                    alarm_desc = ", ".join(
+                        f"{JOINT_NAMES[i]}(0x{int(st_bus.errors[i]):02X}:{_decode_servo_alarm(int(st_bus.errors[i]))})"
+                        for i in np.flatnonzero(alarm_mask)
+                    )
+                    _trigger_fault_limp(f"舵机硬件报警位触发，全轴 0 ms 卸力防连锁过载: {alarm_desc}！")
+                    continue
 
                 # Guard 1: Over-temperature cutoff (>= 72 C)
                 if st_bus.max_temp_c is not None and st_bus.max_temp_c >= THERMAL_CUTOFF_C:
@@ -542,7 +579,27 @@ def main() -> None:
                     _trigger_fault_limp(core.fault_reason or "连续翻身起立失败触发防烧熔断！")
                     continue
 
-                bus.write_targets(tgt)
+                # Guard 6: Non-finite (NaN/Inf) policy target guard -> never swallow or blind stall watchdog!
+                if not np.all(np.isfinite(tgt)):
+                    _trigger_fault_limp("策略输出非有限值 (NaN/Inf)，0 ms 紧急卸力防锁死烧舵机！")
+                    continue
+
+                if not bus.write_targets(tgt):
+                    _trigger_fault_limp("舵机目标下发失败 (非有限值或串口异常)，0 ms 紧急卸力！")
+                    continue
+
+                # Guard 7: Single-tick control-loop stall/overrun watchdog (>100 ms for 3 consecutive ticks)
+                tick_compute_s = time.monotonic() - t0
+                worst_tick_s = max(tick_compute_s, active_gap_s)
+                if worst_tick_s > LOOP_OVERRUN_CUTOFF_S:
+                    overrun_ticks += 1
+                    if overrun_ticks >= LOOP_OVERRUN_TICKS:
+                        _trigger_fault_limp(
+                            f"控制环卡顿超时 ({worst_tick_s*1000:.0f}ms > {LOOP_OVERRUN_CUTOFF_S*1000:.0f}ms 连续 {LOOP_OVERRUN_TICKS} 拍)，0 ms 卸力防失稳甩机！"
+                        )
+                        continue
+                else:
+                    overrun_ticks = 0
 
                 if web is not None:
                     if prev_state == "WALK" and st in ("STANDUP", "FLIP") and (t0 - last_fall_sfx_t > 1.8):
@@ -552,19 +609,30 @@ def main() -> None:
                         last_stand_sfx_t = t0
                         web.trigger_action_sound("standup")
                 prev_state = st
-            elif t0 - last_idle_poll_t >= 0.5:
-                # While paused / limp, lightly poll voltage & temperature at 2 Hz (and still enforce thermal/volt guard if torque ON)
-                last_idle_poll_t = t0
-                st_idle = bus.read_state(min_valid=10)
-                if st_idle is not None:
-                    if st_idle.min_voltage_v is not None:
-                        battery_v = st_idle.min_voltage_v
-                    if st_idle.max_temp_c is not None:
-                        max_temp_c = st_idle.max_temp_c
-                    if bus.torque_enabled and st_idle.max_temp_c is not None and st_idle.max_temp_c >= THERMAL_CUTOFF_C:
-                        _trigger_fault_limp(
-                            f"暂停态过温保护: {st_idle.max_temp_joint} 达到 {st_idle.max_temp_c:.1f}℃ >= {THERMAL_CUTOFF_C:.0f}℃！"
-                        )
+            else:
+                prev_active_tick_t = None
+                overrun_ticks = 0
+                if t0 - last_idle_poll_t >= 0.5:
+                    # While paused / limp, lightly poll voltage & temperature at 2 Hz (and still enforce alarm/thermal guard if torque ON)
+                    last_idle_poll_t = t0
+                    st_idle = bus.read_state(min_valid=10)
+                    if st_idle is not None:
+                        if st_idle.min_voltage_v is not None:
+                            battery_v = st_idle.min_voltage_v
+                        if st_idle.max_temp_c is not None:
+                            max_temp_c = st_idle.max_temp_c
+                        if bus.torque_enabled:
+                            idle_alarm = st_idle.valid_mask & (st_idle.errors != 0)
+                            if np.any(idle_alarm):
+                                alarm_desc = ", ".join(
+                                    f"{JOINT_NAMES[i]}(0x{int(st_idle.errors[i]):02X}:{_decode_servo_alarm(int(st_idle.errors[i]))})"
+                                    for i in np.flatnonzero(idle_alarm)
+                                )
+                                _trigger_fault_limp(f"暂停态舵机硬件报警，全轴 0 ms 卸力: {alarm_desc}！")
+                            elif st_idle.max_temp_c is not None and st_idle.max_temp_c >= THERMAL_CUTOFF_C:
+                                _trigger_fault_limp(
+                                    f"暂停态过温保护: {st_idle.max_temp_joint} 达到 {st_idle.max_temp_c:.1f}℃ >= {THERMAL_CUTOFF_C:.0f}℃！"
+                                )
 
             if web is not None:
                 roll_deg, pitch_deg = tilt_rp_deg_from_pg(pg)
