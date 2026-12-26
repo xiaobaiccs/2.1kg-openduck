@@ -193,6 +193,10 @@ class WebController:
             "audio_target": "phone",
             "sound_pool": "duck",
             "auto_sfx": True,
+            "battery_v": None,
+            "torque_on": True,
+            "standup_only": False,
+            "allow_flip": True,
         }
         # Extra non-XBox hooks (e.g. preview fall trigger or explicit mode requests)
         self._pending_actions: Set[str] = set()
@@ -508,7 +512,9 @@ class WebController:
                     self._zero_motion_locked()
                     self._pulse_buttons.add("A")
                     self._pending_actions.add("estop")
-                elif name in ("sim_fall", "sim_stand"):
+                elif name in ("sim_fall", "sim_stand", "torque_off", "toggle_standup_only", "toggle_flip"):
+                    if name == "torque_off":
+                        self._zero_motion_locked()
                     self._pending_actions.add(name)
             return sound_reply
 

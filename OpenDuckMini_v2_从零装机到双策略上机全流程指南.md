@@ -134,58 +134,35 @@ python configure_motor.py --port /dev/ttyACM0 --id <对应ID>
 
 ---
 
-## Stage 4：硬件联调与三项标定（缺一不可）
+## Stage 4：全程零力矩一键体检与标定（推荐直接使用 `deploy/preflight_wizard.py`）
 
-### 4.1 生成配置文件 `~/duck_config.json`
-```bash
-cp ~/Open_Duck_Mini_Runtime/example_config.json ~/duck_config.json
-```
-按你实际装机情况修改关键字段（参照 [example_config.json](Open_Duck_Mini_Runtime/example_config.json)）：
-- `"imu_upside_down"`：若 `BNO055` 芯片反贴安装则设为 `true`，否则 `false`；
-- `"start_paused"`：首次上电调试**强烈建议先改成 `true`**（启动后按手柄 A 键才开始动作）；
-- `"expression_features"`：未安装的选配外设（`eyes`/`projector`/`antennas`/`speaker`/`microphone`/`camera`）保持 `false`。
+> **告别手工改代码与猛拉撞壳！** 新增的 [preflight_wizard.py](deploy/preflight_wizard.py) 在第 1~3 步**全程保持 14 颗舵机零力矩松弛（Torque OFF）**，自动完成 ID/电压/延迟扫描、手扶站姿一键解算 14 轴 `joints_offsets`（自动标红装歪 `>23°` 的舵盘）、以及手拿 3 姿态（直立 → 前倾 45° → 右倾 45°）自动求解 `BNO055 / BNO085` 三维正交校准矩阵 `imu_rot_matrix`，一步写入 `~/duck_config.json`：
 
-### 4.2 14 路舵机连通与低力矩测试
-**把鸭子架空（双脚悬空，避免碰撞桌面）**后运行：
 ```bash
-cd ~/Open_Duck_Mini_Runtime/scripts
-python check_motors.py
+# 在树莓派仓库根目录直接运行（可先在电脑跑 --dry-run 演练流程）：
+python deploy/preflight_wizard.py --port /dev/ttyACM0 --config ~/duck_config.json
 ```
-确认 14 颗舵机全部在线读取位置成功，并按提示小幅度微动每路关节核对转向方向无误。
 
-### 4.3 软零位偏置标定（补偿舵盘齿轮齿差）
-```bash
-cd ~/Open_Duck_Mini_Runtime/scripts
-python find_soft_offsets.py
-```
-按脚本提示，逐关节断电后用手摆到机械设计绝对零位并回车记录 `offset`，最终将输出的 14 个 `joints_offsets` 值完整填入 `~/duck_config.json`（务必让实际姿态在 `home` 下偏差 `< 3°`）。
-
-### 4.4 `BNO055` IMU 校准
-```bash
-cd ~/Open_Duck_Mini_Runtime/scripts
-python calibrate_imu.py
-```
-按提示在空中画“8”字摇晃机器人，直到打印 `CALIBRATION DONE` 并保存 `imu_calib_data.pkl`（注意：**脚本会在当前工作目录找 `imu_calib_data.pkl`**，请确保每次启动都在同目录或拷贝一份到 `scripts/`）。
+*(注：旧版 `Open_Duck_Mini_Runtime/scripts/find_soft_offsets.py` 上电会强拉零位，易顶伤未标定外壳，建议优先使用上方零力矩巫师。)*
 
 ---
 
-## Stage 5：部署 `v12d_l4` 起立 + `omni_v11_s18` 全向行走双策略
+## Stage 5：一键启动同源双策略控制器（`deploy/pi_run_duck.py`）
 
-从本电脑 `e:\duck-lab\` 复制以下两个同构 51 维模型到树莓派（例如 `~/policies/`）：
-- 俯卧起立 + 抗摔保持模型：`policy_openduck_v12d_l4.onnx`（51 维观测）
-- **全向高抬腿行走模型（推荐默认）**：`policy_openduck_walk_omni_v11_s18_model_7600.onnx`（51 维观测，零抖正头静止 + 直腿高抬腿 + 倒退横移 + 方案 A 慢转；原版 `policy_23347200.onnx` 101 维策略保留作备选对照）
+无需再手工修改 `raw_imu.py` 或 `v2_rl_walk_mujoco.py`！本仓库已将仿真与真机合并为 **100% 同源纯本体控制内核** [dual_policy_core.py](deploy/dual_policy_core.py) + 抗磁双芯片驱动 [pi_imu.py](deploy/pi_imu.py)（自动识别 `BNO055` / `BNO085` 并锁定纯六轴抗磁融合模式）+ 树莓派上机主程序 [pi_run_duck.py](deploy/pi_run_duck.py)：
 
-然后按 [真机部署指南_v12d起立与行走切换.md](真机部署指南_v12d起立与行走切换.md) 的三条契约修改或接入板载脚本：
+- **自动固化三大真机护盾**：
+  1. **全身 14 轴统一锁定飞特寄存器 `P=25, D=0`**（严格对齐仿真 `kp=13.37 N·m/rad`，消除 `P=32` 在 `40 ms` 串口抖动下的站立微振卡死与 `P=8` 软脖子翻身乏力）；
+  2. **无冲击软上电（Bumpless Turn-On）**：先在卸力态读取当前趴姿/折叠角作为初始目标，再分三阶渐进上刚度（`P: 4 → 12 → 25`），趴着开机绝不暴踢；
+  3. **纯本体感知 + 断联护航**：10 轴正运动学腿长估高 `z_fk` + 400Hz 六轴无磁偏航积分 + 串口/I2C 超时自动软卸力 + 2S 电池电压实时回传手机 HUD。
 
-1. **在 `raw_imu.py` 暴露 `BNO055` 重力向量**：
-   - `BNO055` 已默认运行在 `NDOF_MODE`，在 `imu_worker()` 中补充读取 `self.imu.gravity`，单位化并校准符号，确保**鸭子正立静止时 `projected_gravity ≈ [0, 0, -1]`**，前趴时 `projected_gravity[0]` 符号与 [sim_standup_and_walk.py](tools/sim_standup_and_walk.py) 一致。
-2. **双策略观测与斜率限幅契约**：
-   - **`STANDUP`（`v12d_l4`）**：`51` 维观测 `[gyro(3), projected_gravity(3), q-home(14), qd*1.0(14), last_act(14), cmd=[0,0,0]]`，`action_scale = 1.0`，**每拍（`20 ms`）必须做关节硬限位裁剪 `JOINT_LO..JOINT_HI` + `0.075 rad/tick` 斜率限幅**（否则会触发 25 Hz 高频抖动导致电流飙升）。
-   - **`WALK`（`omni_v11_s18_model_7600.onnx` 推荐默认）**：完全同构的 **`51` 维观测**（`[gyro(3), projected_gravity(3), q-home(14), qd*1.0(14), last_act(14), cmd=[vx, vy, _heading_hold(wz)]]`，`action_scale = 1.0`，`0.1048 rad/tick` 斜率限幅 + `JOINT_LO..JOINT_HI` 裁剪；若换回老版 `policy_23347200.onnx` 须改回 `101` 维 `qd * 0.05` 与 `action_scale = 0.25`）。
-3. **50 Hz 状态机切换判据与方案 A 慢转**（直接复用 [sim_standup_and_walk.py](tools/sim_standup_and_walk.py) 验证过的值）：
-   - `WALK → STANDUP`：`projected_gravity[2] > -0.70` 连续 `3` 拍（`60 ms`）；
-   - `STANDUP → WALK`：`projected_gravity[2] < -0.93` 且 `max(|gyro[:2]|) < 0.8 rad/s` 连续 `25` 拍（`0.50 s`），清零 `last_act` 与 `heading_target` 后平滑切回全向行走；
-   - 低速转向 `|wz| <= 0.35 rad/s` 时启用率积分 `_heading_hold` 闭环追踪航向角，消除死区。
+```bash
+# 第一阶段（海绵垫首飞）：开启「仅起立不走安全锁」，测试趴姿/仰卧自动起身与零抖站稳
+python deploy/pi_run_duck.py --config ~/duck_config.json --port /dev/ttyACM0 --web --standup-only
+
+# 第二阶段（全功能解锁）：全向高抬腿行走 + 全姿态翻身自救 + 站姿动头 + 手机遥控与魔性鸭叫
+python deploy/pi_run_duck.py --config ~/duck_config.json --port /dev/ttyACM0 --web
+```
 
 ---
 

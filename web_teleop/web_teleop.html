@@ -698,6 +698,21 @@
       color: var(--cyan);
       background: rgba(56, 189, 248, 0.16);
     }
+    .audio-chip.warn-chip.selected {
+      border-color: #fb923c;
+      color: #fdba74;
+      background: rgba(251, 146, 60, 0.2);
+    }
+    .pill.low-batt {
+      border-color: #ef4444;
+      color: #fca5a5;
+      background: rgba(239, 68, 68, 0.22);
+    }
+    .state-pill[data-state="LIMP"] {
+      border-color: #f59e0b;
+      color: #fde68a;
+      background: rgba(245, 158, 11, 0.20);
+    }
 
     .metrics-grid {
       display: grid;
@@ -733,8 +748,8 @@
 
     .gear-row {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 5px;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 4px;
     }
 
     .gear-btn.selected {
@@ -1030,6 +1045,7 @@
         </div>
         <span class="pill mono" id="connText">连接中…</span>
         <span class="pill mono" id="rttPill">RTT -- ms</span>
+        <span class="pill mono" id="battPill" style="display:none;">🔋 --V</span>
         <span class="pill state-pill mono" id="statePill" data-state="WALK">WALK</span>
       </div>
 
@@ -1171,9 +1187,10 @@
               <span class="mono" id="curveLabel">柔和指数曲线</span>
             </div>
             <div class="gear-row" role="group" aria-label="速度挡位">
-              <button type="button" class="gear-btn" data-gear="0.50">50% 学步</button>
-              <button type="button" class="gear-btn selected" data-gear="0.75">75% 日常</button>
-              <button type="button" class="gear-btn" data-gear="1.00">100% 全速</button>
+              <button type="button" class="gear-btn" data-gear="0.25">🛡️25%首飞</button>
+              <button type="button" class="gear-btn" data-gear="0.50">50%学步</button>
+              <button type="button" class="gear-btn selected" data-gear="0.75">75%日常</button>
+              <button type="button" class="gear-btn" data-gear="1.00">100%全速</button>
             </div>
           </div>
 
@@ -1216,6 +1233,11 @@
             <div class="audio-toggle-row">
               <button type="button" class="audio-chip selected" id="soundPoolBtn">🦆 纯搞笑鸭叫</button>
               <button type="button" class="audio-chip selected" id="autoSfxBtn">🎭 动作配音:开</button>
+            </div>
+            <div class="audio-tune-row" role="group" aria-label="真机首飞安全护航">
+              <button type="button" class="audio-chip warn-chip" id="standupOnlyBtn" title="开启后只站稳不进WALK，适合真机首次上垫测试">🔒 仅起立:关</button>
+              <button type="button" class="audio-chip selected" id="allowFlipBtn" title="开启/关闭仰卧翻身自救反射">🔄 翻身:开</button>
+              <button type="button" class="audio-chip warn-chip" id="torqueOffBtn" title="立即松开全身14颗舵机力矩，方便手拿检查">🫳 软卸力</button>
             </div>
           </div>
 
@@ -1337,6 +1359,10 @@
       const projBtn = el("projBtn");
       const soundPoolBtn = el("soundPoolBtn");
       const autoSfxBtn = el("autoSfxBtn");
+      const standupOnlyBtn = el("standupOnlyBtn");
+      const allowFlipBtn = el("allowFlipBtn");
+      const torqueOffBtn = el("torqueOffBtn");
+      const battPill = el("battPill");
       const targetChips = Array.from(document.querySelectorAll(".audio-chip[data-target]"));
       const mZ = el("mZ");
       const mU = el("mU");
@@ -1764,6 +1790,25 @@
 
             freqVal.textContent = Number(msg.freq_offset ?? 0).toFixed(2);
             previewControls.classList.toggle("visible", Boolean(msg.preview_mode));
+
+            const standOnlyOn = Boolean(msg.standup_only);
+            standupOnlyBtn.classList.toggle("selected", standOnlyOn);
+            standupOnlyBtn.textContent = standOnlyOn ? "🔒 仅起立:开" : "🔒 仅起立:关";
+            const flipOn = msg.allow_flip !== false;
+            allowFlipBtn.classList.toggle("selected", flipOn);
+            allowFlipBtn.textContent = flipOn ? "🔄 翻身:开" : "🔄 翻身:关";
+            const torqueOn = msg.torque_on !== false;
+            torqueOffBtn.classList.toggle("selected", !torqueOn);
+            torqueOffBtn.textContent = torqueOn ? "🫳 软卸力" : "🫳 已卸力";
+
+            if (typeof msg.battery_v === "number" && msg.battery_v > 0) {
+              const hz = Number(msg.control_hz ?? 50).toFixed(0);
+              battPill.style.display = "";
+              battPill.textContent = `🔋 ${msg.battery_v.toFixed(2)}V · ${hz}Hz`;
+              battPill.classList.toggle("low-batt", msg.battery_v < 6.8);
+            } else {
+              battPill.style.display = "none";
+            }
           }
         };
 
@@ -1911,6 +1956,19 @@
         autoSfx = !autoSfx;
         syncAudioUI();
         pushAudioConfig();
+      });
+      standupOnlyBtn.addEventListener("click", () => {
+        haptic(14);
+        sendRaw({ type: "btn", name: "toggle_standup_only", action: "tap" });
+      });
+      allowFlipBtn.addEventListener("click", () => {
+        haptic(14);
+        sendRaw({ type: "btn", name: "toggle_flip", action: "tap" });
+      });
+      torqueOffBtn.addEventListener("click", () => {
+        haptic(26);
+        emergencyStopZero();
+        sendRaw({ type: "btn", name: "torque_off", action: "tap" });
       });
       el("freqDownBtn").addEventListener("click", () => { haptic(10); sendRaw({ type: "btn", name: "dpad_down", action: "tap" }); });
       el("freqUpBtn").addEventListener("click", () => { haptic(10); sendRaw({ type: "btn", name: "dpad_up", action: "tap" }); });
