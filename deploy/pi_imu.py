@@ -1,18 +1,20 @@
 # -*- coding: utf-8 -*-
 """Hardened Raspberry Pi IMU driver for Open Duck Mini V2 (BNO055 + BNO085/BNO08X auto-detect).
 
-Solves three real-world deployment headaches on Raspberry Pi Zero 2W:
-  1. Auto-detects Bosch BNO055 (IMUPLUS 6-axis mode, immune to 14-servo magnetic interference)
-     OR Bosch BNO085 / BNO08X (Game Rotation Vector 6-axis mode).
-  2. Filters I2C ``(None, None, None)`` dropouts, NaNs, zero-norm gravity vectors, and >35 rad/s
-     single-tick bit-flip spikes without crashing the 50 Hz control thread.
-  3. Applies ``imu_rot_matrix`` (3x3 orthogonal mounting & sign calibration matrix solved by
-     ``deploy/preflight_wizard.py``) so crooked or upside-down IMU mounting requires zero code edits.
+Key Pi Zero 2W reliability upgrades:
+  1. Software I2C priority (dtoverlay=i2c-gpio -> /dev/i2c-3 via adafruit_extended_bus.ExtendedI2C)
+     completely eliminates Raspberry Pi BCM2710A1 hardware I2C clock-stretching deadlocks with BNO055.
+  2. Auto-probes BNO055 (0x28 / 0x29, IMUPLUS 6-axis magnet-free mode) AND BNO08X/BNO085
+     (0x4A / 0x4B, Game Rotation Vector 6-axis magnet-free mode).
+  3. Drops redundant BNO055 ``dev.gravity`` I2C read (cuts 33% I2C traffic and derives BOTH
+     ``projected_gravity`` and ``yaw_6axis`` consistently from the same unit quaternion).
+  4. Filters I2C dropouts, NaNs, and >35 rad/s bit-flip spikes; applies SO(3) ``imu_rot_matrix``.
 """
 
 from __future__ import annotations
 
 import math
+import os
 import threading
 import time
 from typing import Any, Dict, Optional, Tuple
@@ -21,7 +23,7 @@ import numpy as np
 
 
 def quat_to_rotmat(w: float, x: float, y: float, z: float) -> np.ndarray:
-    """Convert unit quaternion (w, x, y, z) to 3x3 body-to-world rotation matrix."""
+    """Convert unit quaternion (w, x, y, z) to 3x3 sensor-to-world rotation matrix."""
     n = math.sqrt(w * w + x * x + y * y + z * z)
     if n < 1e-6:
         return np.eye(3, dtype=np.float64)
@@ -37,7 +39,7 @@ def quat_to_rotmat(w: float, x: float, y: float, z: float) -> np.ndarray:
 
 
 def quat_to_projected_gravity(w: float, x: float, y: float, z: float) -> np.ndarray:
-    """Compute R^T @ [0, 0, -1] from body-to-world unit quaternion (w, x, y, z)."""
+    """Compute R_ws^T @ [0, 0, -1] = -R_ws[2, :] from sensor-to-world unit quaternion (w, x, y, z)."""
     rmat = quat_to_rotmat(w, x, y, z)
     return (-rmat[2, :]).astype(np.float32)
 
@@ -53,9 +55,12 @@ class PiImu:
         upside_down: bool = False,
         imu_rot_matrix: Optional[np.ndarray] = None,
         chip_preference: str = "auto",  # "auto" | "bno055" | "bno08x"
+        i2c_bus: Optional[int] = 3,     # Prefer software i2c-gpio /dev/i2c-3; fallback to hw I2C
     ):
         self.sampling_hz = float(sampling_hz)
         self.upside_down = bool(upside_down)
+        self.i2c_bus = i2c_bus
+        self.bus_label = "hw-i2c"
         self.rot = (
             np.eye(3, dtype=np.float64)
             if imu_rot_matrix is None
@@ -75,90 +80,105 @@ class PiImu:
         self._thread = threading.Thread(target=self._worker, name="pi-imu-worker", daemon=True)
         self._thread.start()
 
-        # Wait up to 1.0 s for first valid reading
-        deadline = time.monotonic() + 1.0
+        deadline = time.monotonic() + 1.2
         while time.monotonic() < deadline:
             if self._ok_count > 0:
                 break
             time.sleep(0.01)
 
-    def _init_hardware(self, pref: str) -> Tuple[Any, str]:
+    def _open_i2c_bus(self) -> Any:
+        # Prefer software i2c-gpio (/dev/i2c-3) via adafruit_extended_bus to avoid BCM2710A1 clock-stretch lockups
+        if self.i2c_bus is not None and os.path.exists(f"/dev/i2c-{self.i2c_bus}"):
+            try:
+                from adafruit_extended_bus import ExtendedI2C
+
+                i2c = ExtendedI2C(int(self.i2c_bus))
+                self.bus_label = f"sw-i2c-{self.i2c_bus}"
+                return i2c
+            except Exception as exc:
+                print(f"[IMU] 打开软件 I2C /dev/i2c-{self.i2c_bus} 失败 ({exc})，回退到默认 busio.I2C...", flush=True)
+
         import board
         import busio
 
-        i2c = busio.I2C(board.SCL, board.SDA)
+        self.bus_label = "hw-i2c-1"
+        return busio.I2C(board.SCL, board.SDA)
+
+    def _init_hardware(self, pref: str) -> Tuple[Any, str]:
+        i2c = self._open_i2c_bus()
         errors = []
 
-        if pref in ("auto", "bno055"):
-            try:
-                import adafruit_bno055
-
-                dev = adafruit_bno055.BNO055_I2C(i2c)
-                # IMUPLUS_MODE = 6-axis hardware fusion (accel + gyro, magnetometer OFF!)
-                dev.mode = adafruit_bno055.CONFIG_MODE
-                time.sleep(0.05)
-                if self.upside_down:
-                    dev.axis_remap = (
-                        adafruit_bno055.AXIS_REMAP_Y,
-                        adafruit_bno055.AXIS_REMAP_X,
-                        adafruit_bno055.AXIS_REMAP_Z,
-                        adafruit_bno055.AXIS_REMAP_NEGATIVE,
-                        adafruit_bno055.AXIS_REMAP_NEGATIVE,
-                        adafruit_bno055.AXIS_REMAP_NEGATIVE,
-                    )
-                else:
-                    dev.axis_remap = (
-                        adafruit_bno055.AXIS_REMAP_Y,
-                        adafruit_bno055.AXIS_REMAP_X,
-                        adafruit_bno055.AXIS_REMAP_Z,
-                        adafruit_bno055.AXIS_REMAP_NEGATIVE,
-                        adafruit_bno055.AXIS_REMAP_POSITIVE,
-                        adafruit_bno055.AXIS_REMAP_POSITIVE,
-                    )
-                time.sleep(0.05)
-                dev.mode = adafruit_bno055.IMUPLUS_MODE
-                time.sleep(0.08)
-                return ("bno055", dev), "BNO055(IMUPLUS-6Axis)"
-            except Exception as exc:
-                errors.append(f"BNO055: {exc}")
-
         if pref in ("auto", "bno08x"):
-            try:
-                from adafruit_bno08x import BNO_REPORT_GAME_ROTATION_VECTOR, BNO_REPORT_GYROSCOPE
-                from adafruit_bno08x.i2c import BNO08X_I2C
+            # Probe BNO085/BNO08X first if preferred or auto (native 400Hz DSP, no clock-stretch issue)
+            for addr in (0x4A, 0x4B):
+                try:
+                    from adafruit_bno08x import BNO_REPORT_GAME_ROTATION_VECTOR, BNO_REPORT_GYROSCOPE
+                    from adafruit_bno08x.i2c import BNO08X_I2C
 
-                dev = BNO08X_I2C(i2c)
-                dev.enable_feature(BNO_REPORT_GAME_ROTATION_VECTOR)
-                dev.enable_feature(BNO_REPORT_GYROSCOPE)
-                time.sleep(0.08)
-                return ("bno08x", dev), "BNO08X(GameQuat-6Axis)"
-            except Exception as exc:
-                errors.append(f"BNO08X: {exc}")
+                    dev = BNO08X_I2C(i2c, address=addr)
+                    dev.enable_feature(BNO_REPORT_GAME_ROTATION_VECTOR)
+                    dev.enable_feature(BNO_REPORT_GYROSCOPE)
+                    time.sleep(0.08)
+                    return ("bno08x", dev), f"BNO08X@0x{addr:02X}({self.bus_label},GameQuat-6Axis)"
+                except Exception as exc:
+                    errors.append(f"BNO08X@0x{addr:02X}: {exc}")
 
-        raise RuntimeError("未能检测到 BNO055 或 BNO085/BNO08X IMU，请检查 I2C 接线 (3.3V/GND/SDA/SCL): " + " | ".join(errors))
+        if pref in ("auto", "bno055"):
+            for addr in (0x28, 0x29):
+                try:
+                    import adafruit_bno055
 
-    def _read_raw_once(self) -> Optional[Tuple[np.ndarray, np.ndarray, Optional[np.ndarray]]]:
+                    dev = adafruit_bno055.BNO055_I2C(i2c, address=addr)
+                    # IMUPLUS_MODE = 6-axis hardware fusion (accel + gyro, magnetometer OFF!)
+                    dev.mode = adafruit_bno055.CONFIG_MODE
+                    time.sleep(0.05)
+                    if self.upside_down:
+                        dev.axis_remap = (
+                            adafruit_bno055.AXIS_REMAP_Y,
+                            adafruit_bno055.AXIS_REMAP_X,
+                            adafruit_bno055.AXIS_REMAP_Z,
+                            adafruit_bno055.AXIS_REMAP_NEGATIVE,
+                            adafruit_bno055.AXIS_REMAP_NEGATIVE,
+                            adafruit_bno055.AXIS_REMAP_NEGATIVE,
+                        )
+                    else:
+                        dev.axis_remap = (
+                            adafruit_bno055.AXIS_REMAP_Y,
+                            adafruit_bno055.AXIS_REMAP_X,
+                            adafruit_bno055.AXIS_REMAP_Z,
+                            adafruit_bno055.AXIS_REMAP_NEGATIVE,
+                            adafruit_bno055.AXIS_REMAP_POSITIVE,
+                            adafruit_bno055.AXIS_REMAP_POSITIVE,
+                        )
+                    time.sleep(0.05)
+                    dev.mode = adafruit_bno055.IMUPLUS_MODE
+                    time.sleep(0.08)
+                    return ("bno055", dev), f"BNO055@0x{addr:02X}({self.bus_label},IMUPLUS-6Axis)"
+                except Exception as exc:
+                    errors.append(f"BNO055@0x{addr:02X}: {exc}")
+
+        raise RuntimeError(
+            f"未能检测到 BNO085/BNO08X 或 BNO055 IMU (bus={self.bus_label})，请检查躯干端 I2C 接线与 setup_pi.sh 软件 I2C 配置: "
+            + " | ".join(errors)
+        )
+
+    def _read_raw_once(self) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]:
         kind, dev = self._backend
         if kind == "bno055":
+            # Read ONLY gyro + quaternion (drops redundant dev.gravity -> -33% I2C load & unified frame)
             g_raw = dev.gyro
             q_raw = dev.quaternion
-            if g_raw is None or any(v is None for v in g_raw):
+            if g_raw is None or q_raw is None:
                 return None
+            if any(v is None for v in g_raw) or any(v is None for v in q_raw):
+                return None
+            qw, qx, qy, qz = (float(q_raw[0]), float(q_raw[1]), float(q_raw[2]), float(q_raw[3]))
+            qn = math.sqrt(qw * qw + qx * qx + qy * qy + qz * qz)
+            if qn < 0.2:
+                return None
+            rmat_ws = quat_to_rotmat(qw, qx, qy, qz)
             gyro = np.array(g_raw, dtype=np.float64)
-            rmat_ws: Optional[np.ndarray] = None
-            if q_raw is not None and not any(v is None for v in q_raw):
-                qn = math.sqrt(sum(float(v) * float(v) for v in q_raw))
-                if qn > 0.2:
-                    rmat_ws = quat_to_rotmat(float(q_raw[0]), float(q_raw[1]), float(q_raw[2]), float(q_raw[3]))
-            grav_raw = dev.gravity
-            if grav_raw is not None and not any(v is None for v in grav_raw):
-                grav = np.array(grav_raw, dtype=np.float64)
-                gn = float(np.linalg.norm(grav))
-                if 2.0 <= gn <= 20.0:
-                    return gyro, -grav / gn, rmat_ws
-            if rmat_ws is not None:
-                return gyro, -rmat_ws[2, :], rmat_ws
-            return None
+            return gyro, -rmat_ws[2, :], rmat_ws
 
         # BNO08X: game_quaternion returns (qx, qy, qz, qw) integrated at 400 Hz on DSP (magnet-free)
         q_xyzw = dev.game_quaternion
@@ -168,6 +188,9 @@ class PiImu:
         if any(v is None for v in q_xyzw) or any(v is None for v in g_raw):
             return None
         qx, qy, qz, qw = (float(q_xyzw[0]), float(q_xyzw[1]), float(q_xyzw[2]), float(q_xyzw[3]))
+        qn = math.sqrt(qw * qw + qx * qx + qy * qy + qz * qz)
+        if qn < 0.2:
+            return None
         rmat_ws = quat_to_rotmat(qw, qx, qy, qz)
         gyro = np.array(g_raw, dtype=np.float64)
         return gyro, -rmat_ws[2, :], rmat_ws
@@ -191,6 +214,7 @@ class PiImu:
             if (
                 not np.all(np.isfinite(gyro))
                 or not np.all(np.isfinite(pg))
+                or not np.all(np.isfinite(rmat_ws))
                 or float(np.max(np.abs(gyro))) > self.MAX_VALID_GYRO_RAD_S
                 or float(np.linalg.norm(pg)) < 0.5
             ):
@@ -200,13 +224,12 @@ class PiImu:
                 continue
 
             pg = pg / float(np.linalg.norm(pg))
-            gyro_cal = (self.rot @ gyro).astype(np.float32)
-            pg_cal = (self.rot @ pg).astype(np.float32)
-            yaw_6axis: Optional[float] = None
-            if rmat_ws is not None and np.all(np.isfinite(rmat_ws)):
-                # Body +X forward axis expressed in IMU world frame: rmat_wb[:, 0] = rmat_ws @ self.rot[0, :]
-                fwd_w = rmat_ws @ self.rot[0, :]
-                yaw_6axis = math.atan2(float(fwd_w[1]), float(fwd_w[0]))
+            rot_snap = self.rot
+            gyro_cal = (rot_snap @ gyro).astype(np.float32)
+            pg_cal = (rot_snap @ pg).astype(np.float32)
+            # Body +X forward axis expressed in IMU world frame: rmat_wb[:, 0] = rmat_ws @ rot[0, :]
+            fwd_w = rmat_ws @ rot_snap[0, :]
+            yaw_6axis = math.atan2(float(fwd_w[1]), float(fwd_w[0]))
 
             with self._lock:
                 self._gyro = gyro_cal
@@ -227,7 +250,7 @@ class PiImu:
             return self._gyro.copy(), self._pg.copy(), age
 
     def get_yaw_6axis(self) -> Optional[float]:
-        """Return 400 Hz DSP-integrated 6-axis magnet-free yaw (rad), or None if unavailable."""
+        """Return 6-axis magnet-free yaw (rad), or None if unavailable."""
         with self._lock:
             return self._yaw_6axis
 
@@ -241,6 +264,7 @@ class PiImu:
         with self._lock:
             return {
                 "chip": self.chip_name,
+                "bus": self.bus_label,
                 "ok_count": self._ok_count,
                 "drop_count": self._drop_count,
             }

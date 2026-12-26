@@ -1,7 +1,7 @@
-# Open Duck Mini V2 完整硬件采购与 3D 打印清单（含价格、渠道与实测避坑）
+# Open Duck Mini V2 完整硬件采购与 3D 打印清单（终版除雷 · 含价格、渠道与实测避坑）
 
-> 对应已通过 1:1 硬件数字孪生验证策略：[policy_openduck_v12d_l4.onnx](file:///e:/duck-lab/policy_openduck_v12d_l4.onnx)（51D 俯卧起立 + 路线 A 仰卧翻身）+ [policy_openduck_walk_omni_v11_s18_model_7600.onnx](file:///e:/duck-lab/policy_openduck_walk_omni_v11_s18_model_7600.onnx)（51D 全向高抬腿行走）+ [pi_run_duck.py](file:///e:/duck-lab/deploy/pi_run_duck.py)（手机网页双摇杆无线遥控 + 魔性音效）  
-> 同款可编辑 Excel 表格：[OpenDuckMini_v2_硬件采购与打印清单.xlsx](file:///e:/duck-lab/OpenDuckMini_v2_硬件采购与打印清单.xlsx)
+> 对应已通过 1:1 硬件数字孪生验证策略：[policy_openduck_v12d_l4.onnx](file:///e:/duck-lab/policy_openduck_v12d_l4.onnx)（51D 俯卧起立 + 路线 A 仰卧翻身）+ [policy_openduck_walk_omni_v11_s18_model_7600.onnx](file:///e:/duck-lab/policy_openduck_walk_omni_v11_s18_model_7600.onnx)（51D 全向高抬腿行走）+ [pi_run_duck.py](file:///e:/duck-lab/deploy/pi_run_duck.py)（纯 `pyserial` 防烧总线驱动 + 手机网页无线遥控 + 魔性音效）  
+> 同款可编辑 Excel 表格：[OpenDuckMini_v2_硬件采购与打印清单.xlsx](file:///e:/duck-lab/OpenDuckMini_v2_硬件采购与打印清单.xlsx) | 全链路 27 项隐患排查手册：[OpenDuckMini_v2_真机部署全链路隐患排查与整改手册.md](file:///e:/duck-lab/OpenDuckMini_v2_真机部署全链路隐患排查与整改手册.md)
 
 ---
 
@@ -9,57 +9,73 @@
 
 | 配置方案 | 预计总价（RMB） | 说明 |
 | :--- | :--- | :--- |
-| **黄金高性价比推荐套装（手机直控+魔性音效版）** | **¥1,780 ~ ¥2,380** | **1:1 数字孪生满贯通过**：14 路 STS3215(1:345)、Pi Zero 2W、微雪驱动板、GY-BNO055、2S 索尼 VTC6 + 30A BMS + **5V 自动升降压**、MAX98357A 喇叭、全套 PLA+TPU 打印件（手机网页直控免买手柄，51D 纯本体免装脚底微动开关） |
-| **极简核心必买版**（不含喇叭音效） | **¥1,760 ~ ¥2,350** | 去掉 MAX98357A + 腔体喇叭（手机端网页仍可独立发声） |
-| **全套满配**（含天线眼灯相机 + 实体手柄 + 装机工具） | **¥2,150 ~ ¥3,200** | 完全体（含二期表情件、摄像头、备用手柄及电烙铁热熔工具） |
+| **黄金高性价比推荐套装（手机直控 + 魔性音效 + 防烧分电版）** | **¥1,920 ~ ¥2,620** | **1:1 数字孪生全工况通过**：14× `STS3215-C001 (7.4V 1:345)`、Pi Zero 2WH + 散热片、微雪 CH343 转接板（仅走 DATA+GND）、`GY-BNO085/BNO055`（装躯干）、点焊 `2S1P 索尼 VTC6 (30A/60A BMS + XT30)` + 迷你分电板 PDB + `5V 自动升降压` + 双 `1000μF` 电容、`MAX98357A` 喇叭、44 件 PLA+TPU 打印件 + 全部加长软硅胶线/紧固件/头壳配重 |
+| **极简核心必买版**（不含喇叭音效） | **¥1,895 ~ ¥2,580** | 去掉 `MAX98357A` + 腔体喇叭与 2 件喇叭支架（42 件打印件；手机端网页仍可独立发声） |
+| **全套满配**（含二期表情件 + 备用工具） | **¥2,100 ~ ¥3,150** | 含二期天线/眼灯/CSI 相机及基础电烙铁热熔工具包 |
 
 ---
 
-## 二、硬件采购明细表（含规格、参考单价、推荐渠道与避坑）
+## 二、硬件采购明细表（已补齐全部漏件与防烧分电重构）
 
 | 序号 | 类别 | 器件名称 | 规格型号 / 关键参数 | 必买等级 | 数量 | 参考单价 (¥) | 小计 (¥) | 推荐国内采购渠道与搜索关键词 | 实测避坑与装机注意事项 |
 | :---: | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :--- | :--- |
-| 1 | 核心执行器 | **Feetech STS3215 串口总线舵机** | `7.4V` / **`1:345` 减速比 30kg·cm 铜齿版**（堵转 `3.23 N·m`，固件统一设 `P=25, D=0`） | **必买** | 14 | 85~120 | 1,190~1,680 | **淘宝/天猫**：飞特官方旗舰店 / 机器人配件店<br>搜：`飞特 STS3215 舵机 7.4V 30kg` | 腿 10 个 + 头颈 4 个；**认准 7.4V 1:345 款（勿买 12V 款）**；装机前逐颗设好 ID，上机由 `pi_run_duck.py` 自动锁定 `P=25` |
-| 2 | 主控与驱动 | **树莓派 Raspberry Pi Zero 2W** | 带 Wi-Fi/蓝牙（建议买已焊好 40pin 排针版） | **必买** | 1 | 115~180 | 115~180 | **淘宝/京东**：微雪电子、亚博智能、树莓派授权代理店 | 唯一严丝合缝塞进头壳的官方尺寸；自带 Wi-Fi 直开手机遥控驾驶舱与户外 AP 热点 |
-| 3 | 主控与驱动 | **MicroSD 卡（TF 卡）** | 32GB Class10 / A1（闪迪/三星） | **必买** | 1 | 30~45 | 30~45 | **京东自营 / 天猫旗舰店**<br>搜：`闪迪 32G TF卡 A1` | 装 Raspberry Pi OS Lite (64-bit) + ONNX Runtime |
-| 4 | 主控与驱动 | **串口总线舵机驱动/转接板** | **微雪 `Bus Servo Adapter (A)`**（或飞特 `FE-URT-1`） | **必买** | 1 | 38~58 | 38~58 | **淘宝**：微雪电子官方店 / 飞特官方店<br>搜：`微雪 串口总线舵机驱动板` | CH343 USB 转 `1 Mbps` 半双工串口并接外部 `7.4V` 总线电源（配 `latency_timer=1`） |
-| 5 | 传感与开关 | **BNO055 / BNO085 姿态 IMU 模块** | 首选 **`GY-BNO055`**（备选 `GY-BNO08X/085`） | **必买** | 1 | 65~110 | 65~110 | **淘宝/优信电子/嘉立创**<br>搜：`GY-BNO055` 或 `GY-BNO085` | **严禁用 MPU6050 替代**；`pi_imu.py` 自动识别双芯片并强制开纯六轴抗磁模式，`VIN` 接树莓派 `3.3V` |
-| 6 | 传感与开关 | **脚底微动触地开关** | `SS-10` 微动开关 | **可选(51D免装)** | 4 | 2.5~3 | 0~12 | **淘宝电子元件店**<br>搜：`SS-10 微动开关` | **当前 51 维 `v12d_l4 + omni_v11_s18` 纯靠本体正运动学，无需安装脚底开关**（省去最易断的踝部飞线！） |
-| 7 | 电源与供电 | **高倍率 18650 动力电芯** | **首选 `索尼/村田 VTC6` (3000mAh 30A)** / 三星 30Q | **必买** | 2 | 25~35 | 50~70 | **淘宝/京东动力电池专营店**<br>搜：`索尼 VTC6 18650 动力电池` | **严禁用拆机或普通容量电芯**；装入电池盒前万用表实测两节压差 `< 0.05 V` |
-| 8 | 电源与供电 | **2S 18650 串联电池盒** | 带 `18AWG` 粗硅胶引线（`7.4V` 输出） | **必买** | 1 | 8~15 | 8~15 | **淘宝电子辅料店**<br>搜：`2节 18650 电池盒 粗线` | 选镀金/厚铜接触弹片扎实款，降低回路内阻（控制整包内阻 `~65 mΩ`） |
-| 9 | 电源与供电 | **2S 锂电池保护板（BMS）** | ⚠️ **`30A 持续（≥60A 瞬时脉冲）` 带均衡 2S 保护板** | **必买** | 1 | 15~28 | 15~28 | **淘宝电池保护板专营店**<br>搜：`2S 7.4V 30A 均衡保护板` | 1:1 孪生实测仰卧翻身起立 `20ms` 电流达 `27.4A`、`2ms` 尖峰 `30.0A`，**绝不可用 6A/10A 小保护板** |
-| 10 | 电源与供电 | **5V 宽压自动升降压稳压模块** | ⚠️ **`Buck-Boost 5V / 3A~5A`（宽输入 `3.0V~15V` -> 恒定 `5.0V`）+ `1000μF 16V` 电容** | **必买(关键避坑)** | 1 | 18~35 | 18~35 | **淘宝电子模块店**<br>搜：`TPS63070 5V` / `自动升降压 5V 3A` / `S18V20F5` | **🔥 孪生实测抓出大坑**：`6.9V` 低电起立瞬间母线会压降到 **`5.18V`**！普通纯降压 `5V UBEC`（最低需 `5.5V`）会瞬间掉压导致树莓派重启，**必须用自动升降压模块**！ |
-| 11 | 电源与供电 | **2S 平衡充电器 / USB-C 充电模块** | 支持 `2S (8.4V)` 平衡充（如 B3 / B6 / USB-C 2S） | **必买** | 1 | 25~45 | 25~45 | **淘宝航模店 / 电子DIY店**<br>搜：`2S 锂电池 平衡充电器` | 串联电芯必须用平衡充 |
-| 12 | 电源与供电 | **开关 + XT30 + DC 座套装** | `15A+` 总开关×1 + XT30 公母×4 + DC5.5×2.1×2 | **必买** | 1 | 25~35 | 25~35 | **淘宝航模辅料店**<br>搜：`XT30 插头 带线`、`大电流船型开关` | XT30 接总线大电流供电 |
-| 13 | 结构与打印 | **3D 打印外壳全套** | PLA 主体（34件, 15%填充）+ **TPU 脚底（2只, 40%填充）** | **必买** | 1 | 60~280 | 60~280 | 自打耗材仅约 ¥60；代打搜 **淘宝/闲鱼 `PLA TPU 3D打印 定制`** | ⚠️ `foot_bottom_tpu.stl` **必须用 TPU** 打印防滑，不能用 PLA |
-| 14 | 结构与紧固 | **608ZZ 深沟球轴承** | `8 × 22 × 7 mm` | **必买** | 3 | 3~5 | 9~15 | **淘宝五金轴承店**<br>搜：`608ZZ 轴承` | 髋部×2 + 头部×1 |
-| 15 | 结构与紧固 | **M3 热熔铜螺母 + M3 螺丝套装** | `M3×4×5` 热熔铜螺母约 100 粒 + `M3×6/8/10/12` 套装 | **必买** | 1 | 30~45 | 30~45 | **淘宝紧固件店**<br>搜：`M3 热熔螺母`、`M3 内六角螺丝套装` | 嵌入所有 PLA 螺母孔位 |
-| 16 | 结构与紧固 | **乐泰 243 蓝色防松胶 + 硅胶线套管** | 乐泰 243(10ml) + 18AWG 硅胶线 + 6mm 缠绕管 | **必买** | 1 | 40~55 | 40~55 | **京东/淘宝五金店**<br>搜：`乐泰243`、`特软硅胶线 18AWG` | ⚠️ 仅涂金属对金属螺纹；**塑料与自攻丝禁用** |
-| 17 | 音效外放 | **`MAX98357A` I2S 功放 + 腔体喇叭** | `MAX98357A` 模块 + `28mm 4Ω 3W` 腔体小喇叭 | **强烈推荐** | 1 | 15~25 | 15~25 | **淘宝**：优信电子 / 微雪电子<br>搜：`MAX98357A I2S`、`28mm 4欧3瓦 腔体喇叭` | 数字 I2S 直连树莓派无电流底噪，机身直接外放 14 条魔性鸭叫与摔倒/起身联动音效 |
-| 18 | 遥控与交互 | **Xbox 蓝牙无线手柄** | 蓝牙版 | 可选(手机已替代) | 1 | 0~280 | 0 | 手机浏览器连 `http://<鸭子IP>:8080` 直接双摇杆控制（自带 25% 首飞挡与软卸力安全舱），无需专门买手柄 | 家里有现成手柄可留作备用 |
-| 19 | 可选表情件 | **SG90 9g 舵机 + 眼灯 + CSI 相机** | 9g 小舵机×2（天线）+ LED 眼灯 + Pi Zero CSI 相机 | 可选(二期) | 1 | 90~160 | 90~160 | **淘宝**：微雪电子 / 优信电子 | 第一版跑稳起立与全向行走后再按需加装 |
-| 20 | 装机工具 | **基础焊接热压工具包** | 恒温电烙铁 + **M3 热熔螺母压头** + 螺丝刀 + 剥线钳 + 万用表 | 工具(已有可省) | 1 | 90~150 | 90~150 | **淘宝五金工具店** 搜：`热熔螺母压头 M3` | 热熔压头几块钱，比直接用烙铁尖好埋十倍 |
+| 1 | 核心执行器 | **Feetech STS3215 串口总线舵机** | ⚠️ **唯一认准 `STS3215-C001`（`7.4V` / `1:345` 减速比 / `19.5 kg·cm = 1.91 N·m`）** | **必买** | 14 | 85~120 | 1,190~1,680 | **淘宝/天猫**：飞特官方旗舰店 / 机器人配件店<br>搜：`飞特 STS3215-C001 7.4V 1:345` | **严禁买 `12V 30kg` 款（`C018 / C047`）**（接 7.4V 扭矩腰斩）；**也勿误买 `C044`（`1:191` 轻载高速款，扭矩比 `C001` 更弱）**！孪生实测在点焊低内阻电池下 `C001` `7.4V/6.9V` 俯卧/仰卧全通过；装机前用 `configure_servo_safe.py` 刷 ID 与 `P=25` |
+| 2 | 主控与散热 | **树莓派 `Raspberry Pi Zero 2WH` + 铝散热片** | **已焊 40-Pin 排针版** + `14×14×5 mm` 背胶铝散热片 ×1 | **必买** | 1 | 120~185 | 120~185 | **淘宝/京东**：微雪电子、亚博智能、树莓派授权代理店 | 装在**头部 (`head.stl`)**；锁 `1 GHz` 跑 50Hz ONNX + 热点时密闭头壳内易热降频，**必贴铝散热片** |
+| 3 | 主控与存储 | **MicroSD 卡（TF 卡）** | 32GB Class10 / A1（闪迪/三星） | **必买** | 1 | 30~45 | 30~45 | **京东自营 / 天猫旗舰店**<br>搜：`闪迪 32G TF卡 A1` | 烧录 Raspberry Pi OS Lite (64-bit) Bookworm，运行 `sudo bash deploy/setup_pi.sh` 一键配齐 |
+| 4 | 总线驱动 | **串口总线舵机转接板** | **微雪 `Bus Servo Adapter (A)`**（WCH `CH343`，或飞特 `FE-URT-1`） | **必买** | 1 | 38~58 | 38~58 | **淘宝**：微雪电子官方店 / 飞特官方店<br>搜：`微雪 串口总线舵机驱动板` | **⚠️ 绝不可让 27A 舵机大电流经过微雪板（额定仅 5A）！**装在**躯干**，仅接三路舵机的 **`DATA` 信号线 + `GND` 共地**，由 USB 供逻辑电 |
+| 5 | 姿态传感 | **`GY-BNO085 (BNO08X)` 或 `GY-BNO055` IMU** | **新购首选 `GY-BNO085 / BNO08X`**（备选/已有 `GY-BNO055`） | **必买** | 1 | 65~115 | 65~115 | **淘宝/优信电子/嘉立创**<br>搜：`GY-BNO085` 或 `GY-BNO055` | **严禁用 MPU6050 替代；必须固定在「躯干 (`trunk_assembly`)」，严禁装进头部！** `BNO085` 原生 400Hz DSP 无时钟延展毛病；`BNO055` 经 `setup_pi.sh` 软件 I2C (`/dev/i2c-3`) 同样零死锁，`pi_imu.py` 自动识别双芯片与 `0x28/0x29/0x4A/0x4B` 地址 |
+| 6 | 动力电池包 | **镍片点焊成品 `2S1P 索尼 VTC6` 动力电池包** | ⚠️ **`2× 索尼 VTC6 (3000mAh 30A)` 点焊成品包 + 内置 `30A持续/60A脉冲均衡 BMS` + `XT30` 主插头 + `XH2.54-3P` 平衡头（整包内阻 `≤55 mΩ`）** | **必买(核心除雷)** | 1 | 75~115 | 75~115 | **淘宝锂电池定制店 / 航模动力电池店**<br>搜：`2S1P VTC6 30A 保护板 XT30 点焊成品`（核对尺寸 `≤68×37×20mm` 适配电池舱） | **彻底淘汰弹簧 18650 电池盒（`250 mΩ` 必压降摔机）、DC5521 插头与 15A 小开关！**直接插拔 `XT30`（或串联 `≥30A` 大电流航模开关）通断电 |
+| 7 | 强电分电 | **迷你 4 路分电板（Mini PDB）+ 双 `1000μF` 电容 + 线材** | `30×30mm` 航模 4 路 PDB（≥60A）×1 + `1000μF 16V` 低 ESR 电解电容 ×2 + `XT30` 公母头×3 + `16AWG` 硅胶线 | **必买(核心除雷)** | 1 | 25~40 | 25~40 | **淘宝航模电子辅料店**<br>搜：`迷你分电板 PDB 30x30`、`1000uF 16V 低阻电容`、`XT30 16AWG` | **强弱电 Y 型分流枢纽**：电池 `XT30 → 16AWG → PDB`；PDB 上焊 1 颗 `1000μF` 电容，分出左腿/右腿/头颈三路 `20AWG` 电源与 1 路进 5V 稳压（另一颗 `1000μF` 并于 5V 输出端） |
+| 8 | 逻辑稳压 | **5V 宽压自动升降压稳压模块（Buck-Boost）** | ⚠️ **`Buck-Boost 5V / 3A~5A`（输入 `3.0V~15V → 恒定 5.0V`，如 `TPS63070` / `S18V20F5` / `XL6019` 类自动升降压）** | **必买(关键避坑)** | 1 | 18~35 | 18~35 | **淘宝电子模块店**<br>搜：`TPS63070 5V` / `自动升降压 5V 3A` / `S18V20F5` | `6.9V` 低电起立母线瞬跌至 **`5.18V`**！纯降压 UBEC 会掉压重启树莓派，必须自动升降压；输出并 `1000μF` 电容后**分别独立给树莓派与 MAX98357A 功放供电** |
+| 9 | 充电器 | **2S 锂电池平衡充电器** | 支持 `2S (8.4V)` `XH2.54-3P` 平衡充（如 `B3` / `IMAX B6` / `ToolkitRC` / `USB-C 2S` 平衡充） | **必买** | 1 | 28~55 | 28~55 | **淘宝航模店**<br>搜：`2S 锂电池 平衡充电器 XH2.54` | 点焊 2S 电池包无法用 18650 槽充，必须用带 `XH2.54-3P` 口的 2S 平衡充 |
+| 10 | 跨颈与舵机线束 | **`5264-3P` 硅胶舵机线 + 跨颈 OTG 软线 + 杜邦线** | ⚠️ **飞特 `5264-3P` (`2.54mm` 间距，勿买 `PH2.0`!) `20AWG` 硅胶加长线 (`15cm/25cm` 各 5 根)** + **`25~30cm` 特软硅胶/FPC 弯头 `Micro-USB OTG → USB-C` 数据线** + `30cm` 特软母对母硅胶杜邦线 | **必买(补齐漏件)** | 1 | 35~55 | 35~55 | **淘宝飞特配件/航模店**<br>搜：`5264 3P 飞特舵机线 20AWG`、`Micro USB OTG Type-C 软线 30cm` | **⚠️ 绝勿买错 `PH2.0-3P`（2.0mm 插不进 STS3215）**；树莓派在头、驱动板与 IMU 在躯干，跨颈 3 束线必须选 **25~30cm 特软线**并在 `head_yaw` 留足 `±160°` 松弛环；Pi Zero 2W 需插内侧 `USB` 数据口（非 `PWR IN`） |
+| 11 | 3D 打印件 | **3D 打印外壳全套（PLA + TPU）** | **核心必打 `40 件 PLA (15%填充) + 2 件 TPU 脚底 (40%填充) = 42 件`**（含推荐喇叭支架共 **44 件**） | **必买** | 1 | 65~290 | 65~290 | 自打约 1 卷 PLA + 少量 TPU；代打搜 **淘宝/闲鱼 `PLA TPU 3D打印 定制`** | ⚠️ `foot_bottom_tpu.stl` **必须用 TPU (95A, 40%填充)** 防滑；代打核对总件数为 **42 件（或含喇叭 44 件）**，切勿按旧版“34件”少打 6 个腿脚件 |
+| 12 | 紧固与配重 | **轴承 + `M3/M2.5` 紧固件 + 头壳配重块 + 防松胶** | `608ZZ` 轴承 ×3 + `M3×4×5` 热熔铜螺母 100 粒 + `M3` 螺丝套装 + **`M2.5` 螺丝/尼龙柱套装** + **乐泰 243 蓝胶** + **汽车轮胎 `5g` 3M 背胶配重铁块 (1条=60~120g)** | **必买(补齐漏件)** | 1 | 85~125 | 85~125 | **淘宝五金紧固件店**<br>搜：`M2.5 尼龙柱 螺丝`、`汽车平衡块 5g 背胶`、`M3 热熔螺母`、`608ZZ` | Pi Zero 2W / IMU / 功放孔位均为 **`M2.5`**（M3 拧不进）；**第一版不装相机/天线时在头壳底板贴 `70~90g` 配重块**对齐 CAD 400g 头重，否则仰卧 `FLIP` 借力不足！乐泰 243 仅用于金属螺纹，塑料禁用 |
+| 13 | 音效外放 | **`MAX98357A` I2S 功放 + 28mm 腔体喇叭** | `MAX98357A` 模块 + `28mm 4Ω 3W` 腔体小喇叭 | **强烈推荐** | 1 | 15~25 | 15~25 | **淘宝**：优信电子 / 微雪电子<br>搜：`MAX98357A I2S`、`28mm 4欧3瓦 腔体喇叭` | `VIN` **直接接 5V 自动升降压输出电容端**（不从 Pi Pin 2 拉 1A 峰值）；需多打 `speaker_interface.stl` + `speaker_stand.stl` 共 2 件 |
+| 14 | 可选开关 | **脚底微动触地开关** | `SS-10` 微动开关 | 可选(51D免装) | 0 | 2.5~3 | 0 | 51D 策略纯靠腿长正运动学，无需安装脚底开关与踝部易断飞线 | 仅回归老版 101D 策略时需装 4 颗 |
+| 15 | 备用手柄 | **Xbox 蓝牙无线手柄** | 蓝牙版（手机网页驾驶舱已完全替代） | 可选(手机替代) | 0 | 200~280 | 0 | 手机打开 `http://192.168.4.1:8080` 直控（默认 🛡️25% 首飞挡） | 家里有现成可留作备用 |
+| 16 | 二期表情 | **`SG90` 天线舵机 + 眼灯 + Pi Zero CSI 相机** | 9g 舵机×2 + LED 眼灯 + Pi Zero CSI 相机与排线（已剔除重复计价的喇叭） | 可选(二期) | 1 | 90~150 | 90~150 | **淘宝**：微雪电子 / 优信电子 | 第一版跑稳起立与全向行走后再加装（加装后可撕掉对应克重的头壳背胶配重铁块） |
+| 17 | 装机工具 | **基础焊接热压工具包** | 恒温电烙铁 + **`M3` 热熔螺母压头** + 螺丝刀 + 剥线钳 + 万用表 | 工具(已有可省) | 1 | 90~150 | 90~150 | **淘宝五金工具店** 搜：`热熔螺母压头 M3` | 压头几块钱，埋铜螺母又正又牢 |
 
 ---
 
-## 三、3D 打印 STL 零件核对清单（[Open_Duck_Mini/print](file:///e:/duck-lab/Open_Duck_Mini/print)）
+## 三、3D 打印 STL 零件精确核对清单（[Open_Duck_Mini/print](file:///e:/duck-lab/Open_Duck_Mini/print)）
 
-- **第一版必打（27 种 STL，合计 42 个打印件）**：
-  - **脚部（8 件）**：`foot_bottom_tpu.stl` **×2（TPU，40%填充，防滑核心）**、`foot_bottom_pla.stl` ×2、`foot_side.stl` ×2、`foot_top.stl` ×2
-  - **腿部（20 件）**：`knee_to_ankle_left_sheet.stl` ×4、`knee_to_ankle_right_sheet.stl` ×4、`leg_spacer.stl` ×4、`roll_motor_bottom.stl` ×2、`roll_motor_top.stl` ×2、`left_cache.stl` ×1、`right_cache.stl` ×1、`left_roll_to_pitch.stl` ×1、`right_roll_to_pitch.stl` ×1
-  - **躯干（7 件）**：`trunk_bottom.stl` ×1、`trunk_top.stl` ×1、`body_front.stl` ×1、`body_middle_bottom.stl` ×1、`body_middle_top.stl` ×1、`body_back.stl` ×1、`battery_pack_lid.stl` ×1
-  - **头颈（7 件，PLA 15% 填充）**：`neck_left_sheet.stl` ×1、`neck_right_sheet.stl` ×1、`head_pitch_to_yaw.stl` ×1、`head_yaw_to_roll.stl` ×1、`head_roll_mount.stl` ×1、`head_bot_sheet.stl` ×1、`head.stl` ×1
-- **二期可选表情件（9 种 STL，第一版可先不打）**：`left_antenna_holder.stl`、`right_antenna_holder.stl`、`left_eye.stl`、`right_eye.stl`、`bulb.stl`、`flash_light_module.stl`、`flash_reflector_interface.stl`、`speaker_interface.stl`、`speaker_stand.stl`
+- **第一版核心必打（27 种 STL，精确合计 `40 件 PLA + 2 件 TPU = 42 件`）**：
+  - **脚部（6 PLA + 2 TPU = 8 件）**：`foot_bottom_tpu.stl` **×2（TPU 95A，40%填充，防滑核心）**、`foot_bottom_pla.stl` ×2、`foot_side.stl` ×2、`foot_top.stl` ×2
+  - **腿部（20 件 PLA）**：`knee_to_ankle_left_sheet.stl` ×4、`knee_to_ankle_right_sheet.stl` ×4、`leg_spacer.stl` ×4、`roll_motor_bottom.stl` ×2、`roll_motor_top.stl` ×2、`left_cache.stl` ×1、`right_cache.stl` ×1、`left_roll_to_pitch.stl` ×1、`right_roll_to_pitch.stl` ×1
+  - **躯干（7 件 PLA）**：`trunk_bottom.stl` ×1、`trunk_top.stl` ×1、`body_front.stl` ×1、`body_middle_bottom.stl` ×1、`body_middle_top.stl` ×1、`body_back.stl` ×1、`battery_pack_lid.stl` ×1
+  - **头颈（7 件 PLA，15% 填充）**：`neck_left_sheet.stl` ×1、`neck_right_sheet.stl` ×1、`head_pitch_to_yaw.stl` ×1、`head_yaw_to_roll.stl` ×1、`head_roll_mount.stl` ×1、`head_bot_sheet.stl` ×1、`head.stl` ×1
+- **推荐音效套装必增（2 种 STL = 2 件 PLA；含喇叭版合计 `29 种 STL / 44 件`）**：
+  - `speaker_interface.stl` ×1、`speaker_stand.stl` ×1
+- **二期可选表情件（7 种 STL = 7 件 PLA，第一版可暂不打）**：
+  - `left_antenna_holder.stl` ×1、`right_antenna_holder.stl` ×1、`left_eye.stl` ×1、`right_eye.stl` ×1、`bulb.stl` ×1、`flash_light_module.stl` ×1、`flash_reflector_interface.stl` ×1
 
 ---
 
-## 四、舵机 ID 与树莓派接线速查
+## 四、强弱电 Y 型分流拓扑、舵机 ID 与 GPIO 接线速查
 
-- **STS3215 ID（[configure_motors.md](file:///e:/duck-lab/Open_Duck_Mini/docs/configure_motors.md)）**：
-  - 左腿：`20=left_hip_yaw`, `21=left_hip_roll`, `22=left_hip_pitch`, `23=left_knee`, `24=left_ankle`
-  - 右腿：`10=right_hip_yaw`, `11=right_hip_roll`, `12=right_hip_pitch`, `13=right_knee`, `14=right_ankle`
-  - 头颈：`30=neck_pitch`, `31=head_pitch`, `32=head_yaw`, `33=head_roll`
-- **树莓派 GPIO 核心接线（[assembly_guide.md](file:///e:/duck-lab/Open_Duck_Mini/docs/assembly_guide.md)）**：
-  - `BNO055`：`VIN → Pin 1 (3.3V)`、`GND → Pin 9`、`SDA → Pin 3 (GPIO 2)`、`SCL → Pin 5 (GPIO 3)`
-  - `脚底开关`：`Left → Pin 15 (GPIO 22)`、`Right → Pin 13 (GPIO 27)`、`GND → Pin 9`
-- **图纸直达**：[open_duck_mini_v2_wiring_diagram.png](file:///e:/duck-lab/Open_Duck_Mini/docs/open_duck_mini_v2_wiring_diagram.png) | [wiring.png](file:///e:/duck-lab/Open_Duck_Mini/docs/wiring.png)
+### 1. 强弱电分流拓扑（核心防烧原则：27A 大电流绝不经过微雪板！）
+```text
+[2S1P 索尼 VTC6 点焊包 (30A/60A BMS, XT30)]
+        │ (16AWG 硅胶主干线)
+        ▼
+[迷你 4 路分电板 PDB] ── 并联 1000μF 16V 低 ESR 电容 #1
+   ├── 左腿 5 轴 (ID 20~24): 20AWG 红(VCC)+黑(GND) 接 PDB；白/黄(DATA)+1根细GND 接微雪板
+   ├── 右腿 5 轴 (ID 10~14): 20AWG 红(VCC)+黑(GND) 接 PDB；白/黄(DATA)+1根细GND 接微雪板
+   ├── 头颈 4 轴 (ID 30~33): 20AWG 红(VCC)+黑(GND) 接 PDB；白/黄(DATA)+1根细GND 接微雪板
+   └── 5V 自动升降压模块 (Buck-Boost) ── 输出并联 1000μF 16V 低 ESR 电容 #2
+         ├── 独立供电 → 头部 Raspberry Pi Zero 2WH (Pin 2/4 5V + Pin 6 GND，勿再插 PWR IN)
+         └── 独立供电 → MAX98357A 功放 (VIN + GND，防 3W 爆音拉偏树莓派电压)
+```
+> **Molex 5264-3P 飞特舵机口线序（卡扣朝上正视）**：`Pin 1 黑 = GND`、`Pin 2 红 = VCC (7.4V)`、`Pin 3 白/黄 = DATA`。
+
+### 2. 舵机 ID 与软限位（`±0.045 rad` 防顶壳余量）
+- **左腿**：`20=left_hip_yaw`, `21=left_hip_roll`, `22=left_hip_pitch`, `23=left_knee`, `24=left_ankle`
+- **右腿**：`10=right_hip_yaw`, `11=right_hip_roll`, `12=right_hip_pitch`, `13=right_knee`, `14=right_ankle`
+- **头颈**：`30=neck_pitch`, `31=head_pitch`, `32=head_yaw`, `33=head_roll`
+
+### 3. 树莓派 Zero 2WH（装头部）↔ 躯干外设接线
+- **微雪转接板（装躯干）**：`25~30cm` 软硅胶 `Micro-USB OTG → USB-C` 插树莓派**内侧 `USB` 数据口**（拨码选 USB 模式，`/dev/ttyServo`）
+- **IMU `GY-BNO085 / GY-BNO055`（⚠️ 必须装躯干！）**：`30cm` 软硅胶 4 芯线跨颈连树莓派 `VIN → Pin 1 (3.3V)`、`GND → Pin 9`、`SDA → Pin 3 (GPIO 2)`、`SCL → Pin 5 (GPIO 3)`（`setup_pi.sh` 自动切软件 I2C `/dev/i2c-3`）
+- **MAX98357A 功放（装头部）**：`LRC → Pin 35 (GPIO 19)`、`BCLK → Pin 12 (GPIO 18)`、`DIN → Pin 40 (GPIO 21)`；`VIN / GND` 接 5V 自动升降压输出端

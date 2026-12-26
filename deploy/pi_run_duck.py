@@ -1,34 +1,49 @@
 # -*- coding: utf-8 -*-
-"""Production Raspberry Pi Zero 2W 50 Hz hardware runner for Open Duck Mini V2.
+"""Hardened Raspberry Pi Zero 2W 50 Hz hardware runner for Open Duck Mini V2.
 
 Runs the exact same ``DualPolicyCore`` state machine as ``tools/sim_standup_and_walk.py``:
-  - FLIP (4-waypoint supine/side roll-over reflex) <-> STANDUP (v12d_l4 51-D) <-> WALK (omni_v11_s18 51-D)
-  - Plan A slow-turn rate-integrated closed loop (magnetometer-free ZYX gyro+gravity yaw)
+  - FLIP (4-waypoint supine/side roll-over reflex, >=2.58 deg inward stop margin)
+    <-> STANDUP (v12d_l4 51-D) <-> WALK (omni_v11_s18 51-D)
+  - Plan A slow-turn rate-integrated closed loop (magnetometer-free 6-axis yaw)
   - Zero-training standing scripted head control (observation masking + dual-tier slew)
-  - Phone Wi-Fi / AP WebController + onboard I2S speaker / phone dual-end sound effects
+  - Phone Wi-Fi / AP WebController (25% first-flight gear default + onboard I2S speaker)
 
-Hardware safety upgrades over legacy ``v2_rl_walk_mujoco.py``:
-  1. Matched Feetech servo stiffness ``P=25, D=0`` on ALL 14 joints (matches XML kp=13.37 N*m/rad;
-     eliminates P=32 40ms standup vibration stall and head P=8 floppy-neck supine flip failure).
-  2. Bumpless soft power-on: reads actual resting joint angles BEFORE enabling torque, ramping
-     P = 4 -> 12 -> 25 over 0.8 s without kicking or slamming from prone/folded poses.
-  3. UART/I2C fault protection: rate-limited retries on transient packet drops + automatic limp
-     torque-off if bus drops > 0.5 s or IMU freezes > 0.4 s, plus live 2S voltage telemetry.
+Hardware anti-burn & crash-prevention shields:
+  1. Unified pure-pyserial SyncRead(56..63) bus driver (default; optional --backend rustypot):
+     reads 14-axis pos + vel + load + voltage + temperature atomically in ~4.5 ms with zero
+     serial-port contention.
+  2. EEPROM-safe soft power-on: checks P/D/I at Torque=0 (only updates mismatches & re-locks
+     Lock=1), then ramps volatile RAM Torque_Limit (addr 48) 20% -> 50% -> 100% over 0.6 s.
+  3. True limp --start-paused: stays Torque OFF until phone taps Resume; E-STOP resume ALWAYS
+     re-reads live q_now + pg and resets DualPolicyCore buffers (no violent kick after moving).
+  4. Runtime 5-layer fault protection:
+       - Thermal cutoff: any servo >= 72 C -> immediate 0 ms limp.
+       - Debounced under-voltage: < 6.4 V sustained >= 1.5 s -> soft-land & limp (immune to
+         0.2-1.0 s standup current pulses); idle < 6.8 V warns & locks out FLIP.
+       - State-aware velocity-coupled stall cutoff: WALK (|q_err|>0.45 & |qd|<0.25 for 0.8 s)
+         or STANDUP/FLIP (|q_err|>0.65 & |qd|<0.25 for 1.2 s) -> immediate limp.
+       - Encoder wrap/jump guard: single-tick |dq| > 0.80 rad (e.g. head_yaw 0/4095 seam wrap)
+         -> immediate limp.
+       - Recovery fuse: 2 failed flip/standup rounds or 10 s stuck -> immediate limp.
+  5. Damped crouch soft-landing on normal exit (Ctrl+C / SIGTERM / phone limp button) + atexit
+     emergency limp hook.
 
 Usage on Raspberry Pi:
-    python deploy/pi_run_duck.py --web --standup-only   # Stage 1 first-flight safety test on foam mat
-    python deploy/pi_run_duck.py --web                  # Full omnidirectional walk + auto-recovery
+    python deploy/pi_run_duck.py --web --standup-only --start-paused   # Safest first-flight test
+    python deploy/pi_run_duck.py --web                                 # Full walk + auto-recovery
 """
 
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import os
+import signal
 import sys
 import time
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Optional
 
 import numpy as np
 
@@ -41,14 +56,27 @@ if RUNTIME_PKG.is_dir() and str(RUNTIME_PKG) not in sys.path:
 
 from deploy.dual_policy_core import (  # noqa: E402
     DEFAULT_HOME_CTRL,
-    JOINT_IDS,
     JOINT_NAMES,
     RECOMMENDED_SERVO_KD,
     RECOMMENDED_SERVO_KP,
     DualPolicyCore,
     tilt_rp_deg_from_pg,
 )
+from deploy.feetech_bus import UnifiedFeetechBus, default_servo_port  # noqa: E402
 from deploy.pi_imu import PiImu  # noqa: E402
+
+# Runtime safety thresholds (validated against 1:1 SelectedHardwareTwin across C001 1.91 N*m & 3.23 N*m)
+THERMAL_CUTOFF_C = 72.0
+LOW_VOLT_CUTOFF_V = 6.40
+LOW_VOLT_SUSTAIN_S = 1.50
+IDLE_LOW_VOLT_FLIP_LOCK_V = 6.80
+IDLE_LOW_VOLT_SUSTAIN_S = 2.00
+ENCODER_JUMP_CUTOFF_RAD = 0.80
+STALL_WALK_ERR_RAD = 0.45
+STALL_WALK_TICKS = 40      # 0.80 s @ 50 Hz
+STALL_STAND_ERR_RAD = 0.65
+STALL_STAND_TICKS = 60     # 1.20 s @ 50 Hz
+STALL_VEL_QUIET_RAD_S = 0.25
 
 
 def _load_duck_json(path: Path) -> dict:
@@ -59,111 +87,24 @@ def _load_duck_json(path: Path) -> dict:
         return json.load(f)
 
 
-class SafeFeetechBus:
-    """Thin fault-tolerant wrapper around rustypot Feetech STS3215 bus with bumpless turn-on & voltage poll."""
-
-    def __init__(self, port: str, offsets: Dict[str, float], kp: int = RECOMMENDED_SERVO_KP, kd: int = RECOMMENDED_SERVO_KD):
-        import rustypot
-
-        self.port = port
-        self.ids: List[int] = [JOINT_IDS[name] for name in JOINT_NAMES]
-        self.offsets = np.array([float(offsets.get(name, 0.0)) for name in JOINT_NAMES], dtype=np.float64)
-        self.kp = int(kp)
-        self.kd = int(kd)
-        self.torque_enabled = False
-        self.io = rustypot.feetech(port, 1000000)
-
-    def read_q_qd(self) -> Optional[tuple[np.ndarray, np.ndarray]]:
-        try:
-            pos = self.io.read_present_position(self.ids)
-            vel = self.io.read_present_velocity(self.ids)
-            if pos is None or vel is None or len(pos) != 14 or len(vel) != 14:
-                return None
-            q = np.asarray(pos, dtype=np.float64) - self.offsets
-            qd = np.asarray(vel, dtype=np.float64)
-            if not (np.all(np.isfinite(q)) and np.all(np.isfinite(qd))):
-                return None
-            return q, qd
-        except Exception as exc:
-            print(f"[UART] 读取舵机状态丢帧: {exc}", flush=True)
-            return None
-
-    def write_targets(self, q_target14: np.ndarray) -> bool:
-        if not self.torque_enabled:
-            return False
-        raw = (np.asarray(q_target14, dtype=np.float64) + self.offsets).tolist()
-        try:
-            self.io.write_goal_position(self.ids, raw)
-            return True
-        except Exception as exc:
-            print(f"[UART] 下发舵机目标失败: {exc}", flush=True)
-            return False
-
-    def bumpless_turn_on(self) -> np.ndarray:
-        """Read current resting pose FIRST, lock goal=current, and gently ramp P -> 4 -> 12 -> kp."""
-        q_now = None
-        for _ in range(10):
-            res = self.read_q_qd()
-            if res is not None:
-                q_now = res[0]
-                break
-            time.sleep(0.03)
-        if q_now is None:
-            raise RuntimeError(f"无法从串口 {self.port} 读取全部 14 颗舵机 (IDs={self.ids})，请先运行 preflight_wizard.py 检查接线！")
-
-        self.io.set_kds(self.ids, [self.kd] * 14)
-        self.io.set_kps(self.ids, [4] * 14)
-        self.torque_enabled = True
-        self.write_targets(q_now)
-        time.sleep(0.25)
-        self.io.set_kps(self.ids, [12] * 14)
-        self.write_targets(q_now)
-        time.sleep(0.25)
-        self.io.set_kps(self.ids, [self.kp] * 14)
-        self.write_targets(q_now)
-        time.sleep(0.15)
-        print(f"[HWI] 无冲击软上电完成 (14 轴统一 P={self.kp}, D={self.kd}，未发生姿态跳变)", flush=True)
-        return q_now
-
-    def limp(self) -> None:
-        """Immediately release all 14 servos (safe to pick up or inspect by hand)."""
-        self.torque_enabled = False
-        try:
-            self.io.disable_torque(self.ids)
-            print("[HWI] 全身 14 轴已软卸力 (Torque OFF)", flush=True)
-        except Exception as exc:
-            print(f"[HWI] 卸力指令异常: {exc}", flush=True)
-
-    def read_battery_voltage(self) -> Optional[float]:
-        """Best-effort voltage read (V) from left_knee ID 23 if supported by rustypot / register 62."""
-        for attr in ("read_present_voltage", "get_present_voltage"):
-            fn = getattr(self.io, attr, None)
-            if callable(fn):
-                try:
-                    val = fn([23])[0]
-                    v = float(val) * (0.1 if float(val) > 30.0 else 1.0)
-                    if 4.0 <= v <= 12.0:
-                        return round(v, 2)
-                except Exception:
-                    pass
-        return None
-
-
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Open Duck Mini V2 Unified 51-D Dual-Policy Raspberry Pi Runner")
+    ap = argparse.ArgumentParser(description="Open Duck Mini V2 Hardened 51-D Dual-Policy Raspberry Pi Runner")
     ap.add_argument("--config", default=os.path.expanduser("~/duck_config.json"))
-    ap.add_argument("--port", default="/dev/ttyACM0")
+    ap.add_argument("--port", default=default_servo_port(), help="舵机驱动板串口 (优先 /dev/ttyServo)")
+    ap.add_argument("--backend", choices=("pyserial", "rustypot"), default="pyserial", help="总线驱动后端 (默认纯 pyserial SyncRead)")
     ap.add_argument("--standup-onnx", default=str(ROOT / "policy_openduck_v12d_l4.onnx"))
     ap.add_argument("--walk-onnx", default=str(ROOT / "policy_openduck_walk_omni_v11_s18_model_7600.onnx"))
     ap.add_argument("--kp", type=int, default=RECOMMENDED_SERVO_KP, help="Feetech P gain (default 25 == XML kp 13.37)")
     ap.add_argument("--kd", type=int, default=RECOMMENDED_SERVO_KD)
     ap.add_argument("--control-hz", type=float, default=50.0)
+    ap.add_argument("--i2c-bus", type=int, default=3, help="优先使用的软件 I2C 总线号 (默认 3 -> /dev/i2c-3)")
     ap.add_argument("--web", action="store_true", default=True, help="Start mobile Wi-Fi/AP web teleop on :8080")
     ap.add_argument("--no-web", dest="web", action="store_false")
     ap.add_argument("--web-port", type=int, default=8080)
     ap.add_argument("--standup-only", action="store_true", help="First-flight safety lock: stand up & hold, do not enter WALK")
     ap.add_argument("--no-flip", action="store_true", help="Disable supine/side FLIP roll-over reflex")
-    ap.add_argument("--start-paused", action="store_true", help="Start in E-STOP paused state until phone taps Resume")
+    ap.add_argument("--start-paused", action="store_true", help="Start completely Torque OFF until phone taps Resume")
+    ap.add_argument("--speaker-volume", type=float, default=0.75, help="板载 MAX98357A 喇叭音量上限 (默认 0.75 防拉偏 5V)")
     args = ap.parse_args()
 
     cfg = _load_duck_json(Path(args.config))
@@ -176,49 +117,124 @@ def main() -> None:
     allow_flip = not bool(args.no_flip)
 
     dt = 1.0 / float(args.control_hz)
-    print("=" * 66)
-    print("  Open Duck Mini V2 · 真机同源双策略控制器 (v12d_l4 + omni_v11_s18)")
-    print("=" * 66)
+    print("=" * 72)
+    print("  Open Duck Mini V2 · 真机防烧加固版双策略控制器 (v12d_l4 + omni_v11_s18)")
+    print("=" * 72)
 
-    imu = PiImu(sampling_hz=100.0, upside_down=upside_down, imu_rot_matrix=imu_rot)
+    imu = PiImu(
+        sampling_hz=100.0,
+        upside_down=upside_down,
+        imu_rot_matrix=imu_rot,
+        i2c_bus=args.i2c_bus,
+    )
     _, pg0, age0 = imu.get_state()
     if age0 > 0.5:
         imu.stop()
         raise RuntimeError("IMU 初始化后无有效数据输出，请先运行 deploy/preflight_wizard.py 排查 I2C！")
     r0, p0 = tilt_rp_deg_from_pg(pg0)
-    print(f"[IMU] 已就绪: {imu.chip_name} | 当前姿态 roll={r0:+.1f} deg, pitch={p0:+.1f} deg, pg={np.round(pg0, 3)}")
+    print(f"[IMU] 已就绪: {imu.chip_name} | 当前姿态 roll={r0:+.1f} deg, pitch={p0:+.1f} deg, pg={np.round(pg0, 3)}", flush=True)
 
-    bus = SafeFeetechBus(port=args.port, offsets=offsets, kp=args.kp, kd=args.kd)
-    q_init = bus.bumpless_turn_on()
+    bus = UnifiedFeetechBus(
+        port=args.port,
+        offsets=offsets,
+        kp=args.kp,
+        kd=args.kd,
+        backend=args.backend,
+    )
 
-    # Start in STANDUP if tilted/crouched, or WALK if already held near upright HOME
+    # Register hard safety hooks (SIGTERM / SIGINT / atexit)
+    stop_reason = {"flag": False, "name": ""}
+
+    def _handle_signal(signum, _frame):
+        stop_reason["flag"] = True
+        stop_reason["name"] = signal.Signals(signum).name
+
+    signal.signal(signal.SIGINT, _handle_signal)
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, _handle_signal)
+
+    def _atexit_limp():
+        try:
+            if bus.torque_enabled:
+                bus.limp(quiet=True)
+        except Exception:
+            pass
+
+    atexit.register(_atexit_limp)
+
+    # True limp --start-paused: NEVER energize motors until user explicitly taps Resume!
+    if paused:
+        bus.limp(quiet=True)
+        st0 = None
+        for _ in range(10):
+            st0 = bus.read_state(min_valid=14)
+            if st0 is not None:
+                break
+            time.sleep(0.03)
+        if st0 is None:
+            bus.close()
+            imu.stop()
+            raise RuntimeError(f"无法读取 14 颗舵机状态 ({args.port})，请先运行 deploy/preflight_wizard.py 检查接线！")
+        q_init = st0.q.copy()
+        print("[HWI] --start-paused 已生效：全身 14 轴保持 Torque OFF 松弛态，等待手机点【▶ 恢复】再软上电。", flush=True)
+    else:
+        q_init = bus.bumpless_turn_on()
+
     init_state = "WALK" if (pg0[2] < -0.90 and np.max(np.abs(q_init - DEFAULT_HOME_CTRL)) < 0.35 and not standup_only) else "STANDUP"
     core = DualPolicyCore(
         standup_onnx=Path(args.standup_onnx),
         walk_onnx=Path(args.walk_onnx),
         control_dt=dt,
-        delay_ticks=0,  # Physical bus has native latency; do not add synthetic delay
+        delay_ticks=0,
         allow_flip=allow_flip,
-        qd_ema_alpha=0.70,  # Smooth Feetech STS3215 velocity register quantization noise
+        qd_ema_alpha=0.70,
+        enable_recovery_fuse=True,
+        max_recovery_rounds=2,
+        max_recovery_sec=10.0,
+        onnx_threads=1,
     )
     core._init_core_buffers(q_init, state=init_state)
 
-    # Optional onboard peripherals (speaker / projector / antennas / eyes)
+    # Optional onboard peripherals
     onboard_sounds = None
     if expr.get("speaker", False):
+        vol = float(np.clip(args.speaker_volume, 0.05, 0.85))
+        assets_dir = ROOT / "web_teleop" / "sounds"
+        if not assets_dir.is_dir():
+            assets_dir = ROOT / "Open_Duck_Mini_Runtime" / "mini_bdx_runtime" / "assets"
         try:
             from mini_bdx_runtime.sounds import Sounds
-            assets_dir = ROOT / "Open_Duck_Mini_Runtime" / "mini_bdx_runtime" / "assets"
-            if not assets_dir.is_dir():
-                assets_dir = ROOT / "web_teleop" / "sounds"
-            onboard_sounds = Sounds(volume=1.0, sound_directory=str(assets_dir))
-        except Exception as exc:
-            print(f"[Audio] 板载扬声器未启用: {exc}")
+
+            onboard_sounds = Sounds(volume=vol, sound_directory=str(assets_dir))
+            print(f"[Audio] 板载 MAX98357A 喇叭已就绪 (mini_bdx_runtime, volume={vol:.2f})", flush=True)
+        except Exception:
+            try:
+                import pygame
+
+                pygame.mixer.init()
+
+                class _SimpleSounds:
+                    def __init__(self, directory: Path, volume: float):
+                        self.dir = directory
+                        self.vol = volume
+
+                    def play(self, wav_name: str) -> None:
+                        p = self.dir / wav_name
+                        if p.is_file():
+                            snd = pygame.mixer.Sound(str(p))
+                            snd.set_volume(self.vol)
+                            snd.play()
+
+                onboard_sounds = _SimpleSounds(assets_dir, vol)
+                print(f"[Audio] 板载 MAX98357A 喇叭已就绪 (pygame fallback, volume={vol:.2f})", flush=True)
+            except Exception as exc:
+                print(f"[Audio] 板载扬声器未启用: {exc}", flush=True)
 
     projector = None
     if expr.get("projector", False):
         try:
             from mini_bdx_runtime.projector import Projector
+
             projector = Projector()
         except Exception:
             pass
@@ -227,30 +243,73 @@ def main() -> None:
     if expr.get("antennas", False):
         try:
             from mini_bdx_runtime.antennas import Antennas
+
             antennas = Antennas()
         except Exception:
             pass
 
     web = None
     if args.web:
-        from mini_bdx_runtime.web_controller import WebController, get_lan_ips
-        web = WebController(host="0.0.0.0", port=args.web_port, preview_mode=False)
-        for ip in get_lan_ips():
-            print(f"  [手机遥控] 请连接同一 Wi-Fi / 热点访问: http://{ip}:{web.port}")
+        try:
+            from web_teleop.web_controller import WebController, get_lan_ips
+        except ImportError:
+            from mini_bdx_runtime.web_controller import WebController, get_lan_ips
 
+        web = WebController(
+            host="0.0.0.0",
+            port=args.web_port,
+            preview_mode=False,
+            default_speed_limit=0.25,  # Real hardware defaults to 25% first-flight gear
+            default_audio_target=("both" if onboard_sounds is not None else "phone"),
+        )
+        for ip in get_lan_ips():
+            print(f"  [手机遥控] 请连接同一 Wi-Fi / 热点访问: http://{ip}:{web.port}", flush=True)
+        print("  [户外 AP] 若已开启热点，请访问: http://192.168.4.1:8080 (默认 🛡️25% 首飞安全挡)", flush=True)
+
+    # Runtime telemetry & watchdog trackers
     consecutive_uart_drops = 0
-    battery_v: Optional[float] = bus.read_battery_voltage()
-    last_volt_t = time.monotonic()
+    low_volt_ticks = 0
+    idle_low_volt_ticks = 0
+    stall_ticks = np.zeros(14, dtype=np.int32)
+    q_prev_valid: Optional[np.ndarray] = q_init.copy()
+    battery_v: Optional[float] = None
+    max_temp_c: Optional[float] = None
+    fault_msg: str = ""
+    low_batt_flip_locked = False
+    last_warn_t = -10.0
     last_fall_sfx_t = -10.0
     last_stand_sfx_t = -10.0
     prev_state = core.state
     loop_hz_ema = float(args.control_hz)
 
+    def _reset_watchdogs(q_ref: np.ndarray) -> None:
+        nonlocal consecutive_uart_drops, low_volt_ticks, q_prev_valid, fault_msg
+        consecutive_uart_drops = 0
+        low_volt_ticks = 0
+        stall_ticks[:] = 0
+        q_prev_valid = q_ref.copy()
+        fault_msg = ""
+
+    def _trigger_fault_limp(reason: str, soft_land: bool = False, pg_now: Optional[np.ndarray] = None) -> None:
+        nonlocal paused, fault_msg
+        fault_msg = reason
+        paused = True
+        print(f"[FAULT] {reason}", flush=True)
+        if soft_land:
+            bus.soft_land_and_limp(pg_now)
+        else:
+            bus.limp()
+
+    low_volt_limit_ticks = max(10, int(round(LOW_VOLT_SUSTAIN_S * args.control_hz)))
+    idle_volt_limit_ticks = max(10, int(round(IDLE_LOW_VOLT_SUSTAIN_S * args.control_hz)))
+    last_idle_poll_t = 0.0
+
     try:
-        while True:
+        while not stop_reason["flag"]:
             t0 = time.monotonic()
             vx = vy = wz = 0.0
             head_cmd = None
+            gyro, pg, imu_age = imu.get_state()
 
             if web is not None:
                 cmds, btns, lt, rt = web.get_last_command()
@@ -261,22 +320,34 @@ def main() -> None:
 
                 if btns.A.triggered:
                     paused = not paused
-                    if not paused and not bus.torque_enabled:
-                        q_re = bus.bumpless_turn_on()
+                    if not paused:
+                        # Always re-read live pose & reset core buffers on Resume (even if torque stayed ON!)
+                        if not bus.torque_enabled:
+                            q_re = bus.bumpless_turn_on()
+                        else:
+                            st_re = bus.read_state(min_valid=14)
+                            q_re = st_re.q.copy() if st_re is not None else (q_prev_valid.copy() if q_prev_valid is not None else q_init.copy())
                         _, pg_re, _ = imu.get_state()
-                        st_re = "WALK" if (pg_re[2] < -0.90 and not standup_only) else "STANDUP"
-                        core._init_core_buffers(q_re, state=st_re)
-                    print(f"[Web] 暂停状态 -> {paused}", flush=True)
+                        st_init = "WALK" if (pg_re[2] < -0.90 and np.max(np.abs(q_re - DEFAULT_HOME_CTRL)) < 0.35 and not standup_only) else "STANDUP"
+                        core._init_core_buffers(q_re, state=st_init)
+                        _reset_watchdogs(q_re)
+                        print(f"[Web] 恢复运行 -> 重新对齐姿态并切入 {st_init}", flush=True)
+                    else:
+                        print("[Web] 紧急暂停 (保持当前力矩/等待指令，点软卸力可释放电机)", flush=True)
 
                 if "torque_off" in actions:
                     paused = True
-                    bus.limp()
+                    fault_msg = ""
+                    bus.soft_land_and_limp(pg)
                 if "toggle_standup_only" in actions:
                     standup_only = not standup_only
                     print(f"[Safety] 仅起立不走安全锁 -> {standup_only}", flush=True)
                 if "toggle_flip" in actions:
-                    core.allow_flip = not core.allow_flip
-                    print(f"[Safety] 仰卧翻身反射 -> {core.allow_flip}", flush=True)
+                    if low_batt_flip_locked and not core.allow_flip:
+                        print("[Safety] 当前电量偏低 (<6.8V)，已锁定禁止开启仰卧 FLIP！", flush=True)
+                    else:
+                        core.allow_flip = not core.allow_flip
+                        print(f"[Safety] 仰卧翻身反射 -> {core.allow_flip}", flush=True)
 
                 if btns.X.triggered and projector is not None:
                     projector.switch()
@@ -288,24 +359,81 @@ def main() -> None:
                     if onboard_sounds is not None:
                         onboard_sounds.play(wav_name)
 
-            gyro, pg, imu_age = imu.get_state()
-            if imu_age > 0.40:
-                print(f"[FAULT] IMU 数据超时 ({imu_age:.2f}s > 0.40s)，触发安全软卸力！", flush=True)
-                bus.limp()
-                paused = True
+            if imu_age > 0.40 and (not paused or bus.torque_enabled):
+                _trigger_fault_limp(f"IMU 数据超时 ({imu_age:.2f}s > 0.40s)，紧急软卸力！")
 
             if not paused and bus.torque_enabled:
-                qqd = bus.read_q_qd()
-                if qqd is None:
+                st_bus = bus.read_state(min_valid=12)
+                if st_bus is None:
                     consecutive_uart_drops += 1
                     if consecutive_uart_drops >= 25:
-                        print("[FAULT] 串口连续 25 拍无响应 (0.5s)，触发紧急软卸力！", flush=True)
-                        bus.limp()
-                        paused = True
+                        _trigger_fault_limp("串口连续 25 拍无响应 (0.5s)，紧急软卸力！")
                     time.sleep(dt)
                     continue
                 consecutive_uart_drops = 0
-                q, qd = qqd
+                q, qd = st_bus.q, st_bus.qd
+
+                if st_bus.min_voltage_v is not None:
+                    battery_v = st_bus.min_voltage_v
+                if st_bus.max_temp_c is not None:
+                    max_temp_c = st_bus.max_temp_c
+
+                # Guard 1: Over-temperature cutoff (>= 72 C)
+                if st_bus.max_temp_c is not None and st_bus.max_temp_c >= THERMAL_CUTOFF_C:
+                    _trigger_fault_limp(
+                        f"舵机过温熔断: {st_bus.max_temp_joint} 达到 {st_bus.max_temp_c:.1f}℃ >= {THERMAL_CUTOFF_C:.0f}℃！"
+                    )
+                    continue
+
+                # Guard 2: Encoder wrap / sudden >0.80 rad jump (prevents head_yaw 340 deg wire rip)
+                if q_prev_valid is not None:
+                    dq_jump = np.abs(q - q_prev_valid)
+                    j_idx = int(np.argmax(dq_jump))
+                    if float(dq_jump[j_idx]) > ENCODER_JUMP_CUTOFF_RAD:
+                        _trigger_fault_limp(
+                            f"编码器单拍异常跳变/过零反转保护: {JOINT_NAMES[j_idx]} |dq|={dq_jump[j_idx]:.2f} rad > {ENCODER_JUMP_CUTOFF_RAD}！"
+                        )
+                        continue
+                q_prev_valid = q.copy()
+
+                # Guard 3: Debounced under-voltage cutoff (< 6.4V sustained >= 1.5s) & idle < 6.8V FLIP lock
+                if battery_v is not None:
+                    if battery_v < LOW_VOLT_CUTOFF_V:
+                        low_volt_ticks += 1
+                        if low_volt_ticks >= low_volt_limit_ticks:
+                            _trigger_fault_limp(
+                                f"2S 电池持续欠压 ({battery_v:.2f}V < {LOW_VOLT_CUTOFF_V:.1f}V 持续 {LOW_VOLT_SUSTAIN_S:.1f}s)，触发软着陆保护！",
+                                soft_land=True,
+                                pg_now=pg,
+                            )
+                            continue
+                    else:
+                        low_volt_ticks = max(0, low_volt_ticks - 2)
+
+                    if core.state == "WALK" and battery_v < IDLE_LOW_VOLT_FLIP_LOCK_V:
+                        idle_low_volt_ticks += 1
+                        if idle_low_volt_ticks >= idle_volt_limit_ticks and not low_batt_flip_locked:
+                            low_batt_flip_locked = True
+                            core.allow_flip = False
+                            if t0 - last_warn_t > 5.0:
+                                last_warn_t = t0
+                                print(f"[WARN] 空闲电压偏低 ({battery_v:.2f}V < 6.8V)，已自动禁用高耗电仰卧 FLIP，请及时充电！", flush=True)
+                    elif battery_v >= IDLE_LOW_VOLT_FLIP_LOCK_V + 0.15:
+                        idle_low_volt_ticks = 0
+                        low_batt_flip_locked = False
+
+                # Guard 4: State-aware velocity-coupled stall watchdog
+                q_err = np.abs(core.prev_target - q)
+                err_thr = STALL_WALK_ERR_RAD if core.state == "WALK" else STALL_STAND_ERR_RAD
+                tick_thr = STALL_WALK_TICKS if core.state == "WALK" else STALL_STAND_TICKS
+                stalled_now = (q_err > err_thr) & (np.abs(qd) < STALL_VEL_QUIET_RAD_S)
+                stall_ticks = np.where(stalled_now, stall_ticks + 1, np.maximum(0, stall_ticks - 2))
+                worst_idx = int(np.argmax(stall_ticks))
+                if int(stall_ticks[worst_idx]) >= tick_thr:
+                    _trigger_fault_limp(
+                        f"舵机堵转熔断: {JOINT_NAMES[worst_idx]} 误差={q_err[worst_idx]:.2f} rad 且速度={qd[worst_idx]:.2f} rad/s 持续 {stall_ticks[worst_idx]*dt:.2f}s！"
+                    )
+                    continue
 
                 tgt, st = core.compute_target(
                     gyro=gyro,
@@ -319,6 +447,12 @@ def main() -> None:
                     head_cmd=head_cmd,
                     yaw_meas=imu.get_yaw_6axis(),
                 )
+
+                # Guard 5: Consecutive flip/standup recovery failure fuse
+                if st == "FAULT_STUCK":
+                    _trigger_fault_limp(core.fault_reason or "连续翻身起立失败触发防烧熔断！")
+                    continue
+
                 bus.write_targets(tgt)
 
                 if web is not None:
@@ -329,19 +463,21 @@ def main() -> None:
                         last_stand_sfx_t = t0
                         web.trigger_action_sound("standup")
                 prev_state = st
-
-            if t0 - last_volt_t >= 2.0:
-                last_volt_t = t0
-                v_now = bus.read_battery_voltage()
-                if v_now is not None:
-                    battery_v = v_now
-                    if battery_v < 6.6:
-                        print(f"[WARN] 2S 电池电压偏低 ({battery_v:.2f}V < 6.6V)，请及时充电！", flush=True)
+            elif t0 - last_idle_poll_t >= 0.5:
+                # While paused / limp, lightly poll voltage & temperature at 2 Hz for phone HUD
+                last_idle_poll_t = t0
+                st_idle = bus.read_state(min_valid=10)
+                if st_idle is not None:
+                    if st_idle.min_voltage_v is not None:
+                        battery_v = st_idle.min_voltage_v
+                    if st_idle.max_temp_c is not None:
+                        max_temp_c = st_idle.max_temp_c
 
             if web is not None:
                 roll_deg, pitch_deg = tilt_rp_deg_from_pg(pg)
+                ui_state = "LIMP" if not bus.torque_enabled else ("STANDUP" if core.state == "FLIP" else core.state)
                 web.update_telemetry(
-                    state=("LIMP" if not bus.torque_enabled else ("STANDUP" if core.state == "FLIP" else core.state)),
+                    state=ui_state,
                     paused=paused,
                     z=round(float(core.last_z_est), 3),
                     u=round(float(-pg[2]), 3),
@@ -352,6 +488,8 @@ def main() -> None:
                     wz_cmd=round(wz, 3),
                     control_hz=round(loop_hz_ema, 1),
                     battery_v=battery_v,
+                    max_temp_c=max_temp_c,
+                    fault_reason=fault_msg,
                     torque_on=bus.torque_enabled,
                     standup_only=standup_only,
                     allow_flip=core.allow_flip,
@@ -364,10 +502,17 @@ def main() -> None:
             total_dt = max(time.monotonic() - t0, 1e-4)
             loop_hz_ema = 0.9 * loop_hz_ema + 0.1 * (1.0 / total_dt)
 
-    except KeyboardInterrupt:
-        print("\n[EXIT] 收到 Ctrl+C，正在安全卸力并关闭外设...", flush=True)
+        print(f"\n[EXIT] 收到信号 {stop_reason['name']}，正在执行阻尼蹲伏软着陆并安全卸力...", flush=True)
     finally:
-        bus.limp()
+        try:
+            _, pg_exit, _ = imu.get_state()
+        except Exception:
+            pg_exit = None
+        if bus.torque_enabled:
+            bus.soft_land_and_limp(pg_exit)
+        else:
+            bus.limp(quiet=True)
+        bus.close()
         imu.stop()
         if web is not None:
             web.stop()

@@ -17,12 +17,16 @@ Selected Hardware Stack Modeled Simultaneously:
 
 from __future__ import annotations
 
+import argparse
 import math
+import os
 import sys
+import time
 from pathlib import Path
 from typing import Optional
 
 import mujoco
+import mujoco.viewer
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -478,5 +482,195 @@ def run_all_tests() -> None:
         sys.exit(1)
 
 
+def _update_3d_hud(viewer, pos_xyz: np.ndarray, label_ascii: str, v_bus: float, highlight_red: bool = False) -> None:
+    """Render a floating 3D telemetry badge & voltage-colored indicator orb above the duck."""
+    try:
+        scn = viewer.user_scn
+        scn.ngeom = 0
+        if highlight_red or v_bus < 5.50:
+            rgba = np.array([0.96, 0.25, 0.37, 0.92], dtype=np.float32)  # Red: <5.5V Buck-Boost zone / shove
+        elif v_bus < 6.30:
+            rgba = np.array([0.98, 0.72, 0.15, 0.90], dtype=np.float32)  # Amber: transient load sag
+        else:
+            rgba = np.array([0.20, 0.83, 0.60, 0.88], dtype=np.float32)  # Emerald: nominal bus
+        g = scn.geoms[0]
+        mujoco.mjv_initGeom(
+            g,
+            mujoco.mjtGeom.mjGEOM_SPHERE,
+            np.array([0.014, 0.0, 0.0], dtype=np.float64),
+            np.array([pos_xyz[0], pos_xyz[1], pos_xyz[2] + 0.24], dtype=np.float64),
+            np.eye(3, dtype=np.float64).flatten(),
+            rgba,
+        )
+        g.label = label_ascii[:98]
+        scn.ngeom = 1
+    except Exception:
+        pass
+
+
+def run_visual_showcase(loop_forever: bool = True, max_ticks: int = 0) -> None:
+    """Interactive 3D MuJoCo live tour of all 6 selected-hardware digital twin test stages."""
+    tw = SelectedHardwareTwin(v_oc=7.40, floor_mu=0.80, seed=20261225)
+    print("=" * 78)
+    print("  🎬 OPEN DUCK MINI V2 · 选定硬件 1:1 数字孪生 3D 实时演播已启动")
+    print(f"  整机孪生质量: {tw.total_mass_kg:.3f} kg | 14x STS3215(P=25, 12-bit) | 2S VTC6(65mΩ) | GY-BNO055")
+    print("  操作提示: 鼠标左键旋转视角 · 滚轮缩放 · 右键平移 · Ctrl+右键拖拽鸭子可随时人为推倒测试")
+    print("           头顶悬浮球颜色: 🟢母线正常(>=6.3V) · 🟡大电流压降 · 🔴跌破5.5V(需自动升降压)/受外力冲击")
+    print("=" * 78)
+
+    stages = [
+        ("S1/6 LowBatt 6.9V Flip", "【关卡 1/6】低电量 6.90V 仰卧翻身起立（观察母线瞬跌至 ~5.2V 自动升降压护航）", 330),
+        ("S2/6 12bit Stand+Head", "【关卡 2/6】12-bit 编码器零抖正头静立 (0.74mm) + 站姿三轴大角度扭头联动", 230),
+        ("S3/6 Omni Walk+Rev", "【关卡 3/6】30mm 高抬腿直行 -> 急停快退 -> 极慢倒退(-0.11) -> 左右横移", 540),
+        ("S4/6 PlanA Slow/Fast Turn", "【关卡 4/6】GY-BNO055 六轴抗磁：方案 A 极慢微转(±0.10) 与原地快转(±0.80)", 320),
+        ("S5/6 Slick Tile mu=0.50", "【关卡 5/6】抛光滑瓷砖 (mu=0.50)：仰卧翻身起立 + 低摩擦稳步直行与倒退", 380),
+        ("S6/6 Violent Shove Rescue", "【关卡 6/6】行进中突遭斜向暴力猛推摔倒 -> 自主检测 -> 3秒翻身起立恢复行走", 320),
+    ]
+
+    global_ticks = 0
+    with mujoco.viewer.launch_passive(tw.m, tw.d) as v:
+        v.cam.distance = 0.92
+        v.cam.elevation = -18.0
+        v.cam.azimuth = 132.0
+        round_idx = 0
+        while v.is_running():
+            round_idx += 1
+            for s_idx, (hud_tag, cn_title, n_ticks) in enumerate(stages):
+                if not v.is_running():
+                    break
+                # Stage setup
+                if s_idx == 0:
+                    tw.v_oc = 6.90
+                    tw.set_floor_friction(0.80)
+                    tw.reset_supine(pitch_deg=-92.0, roll_deg=7.0, tuck=0.55)
+                elif s_idx == 1:
+                    tw.v_oc = 7.40
+                    tw.set_floor_friction(0.80)
+                    tw.reset_standing()
+                elif s_idx in (2, 3):
+                    tw.v_oc = 7.40
+                    tw.set_floor_friction(0.80)
+                    if tw.ctrl.state != "WALK":
+                        tw.reset_standing()
+                    else:
+                        tw.reset_telemetry()
+                elif s_idx == 4:
+                    tw.v_oc = 7.40
+                    tw.set_floor_friction(0.50)
+                    tw.reset_supine(pitch_deg=-90.0, roll_deg=-8.0, tuck=0.60)
+                elif s_idx == 5:
+                    tw.v_oc = 7.40
+                    tw.set_floor_friction(0.80)
+                    tw.reset_standing()
+
+                print(f"\n>>> (第 {round_idx} 轮) {cn_title}", flush=True)
+                v_stage_min = 99.0
+                i_stage_pk = 0.0
+
+                for t in range(n_ticks):
+                    if not v.is_running():
+                        break
+                    t0 = time.perf_counter()
+                    vx = vy = wz = 0.0
+                    head_cmd = None
+                    shove_flash = False
+
+                    if s_idx == 0:
+                        sub = "6.9V Supine->Stand"
+                    elif s_idx == 1:
+                        if t < 70:
+                            sub = "Still Stand"
+                        elif t < 155:
+                            head_cmd = np.array([0.22, -0.25, 0.60, 0.22])
+                            sub = "3-Axis Head Look"
+                        else:
+                            head_cmd = None
+                            sub = "Head Center"
+                    elif s_idx == 2:
+                        if t < 150:
+                            vx, sub = 0.25, "Fwd +0.25"
+                        elif t < 200:
+                            vx, sub = 0.0, "Hard Stop"
+                        elif t < 310:
+                            vx, sub = -0.20, "FastRev -0.20"
+                        elif t < 390:
+                            vx, sub = -0.1125, "SlowRev -0.11"
+                        elif t < 465:
+                            vy, sub = 0.16, "StrafeL +0.16"
+                        else:
+                            vy, sub = -0.16, "StrafeR -0.16"
+                    elif s_idx == 3:
+                        if t < 80:
+                            wz, sub = 0.10, "SlowTurnL +0.10"
+                        elif t < 160:
+                            wz, sub = -0.10, "SlowTurnR -0.10"
+                        elif t < 240:
+                            wz, sub = 0.80, "FastSpinL +0.80"
+                        else:
+                            wz, sub = -0.80, "FastSpinR -0.80"
+                    elif s_idx == 4:
+                        if tw.ctrl.state == "WALK":
+                            vx = 0.22 if t < 290 else -0.18
+                            sub = "Tile Walk" if vx > 0 else "Tile Rev"
+                        else:
+                            sub = "Tile Flip/Stand"
+                    elif s_idx == 5:
+                        vx = 0.18
+                        if t == 65:
+                            tw.d.qvel[0] -= 1.20
+                            tw.d.qvel[1] += 0.95
+                            tw.d.qvel[3] += 3.8
+                            tw.d.qvel[4] -= 4.6
+                            print("  💥 [外力冲击] 已施加斜向猛推冲量！观察自主跌倒检测与翻身恢复...", flush=True)
+                        shove_flash = 65 <= t <= 85
+                        sub = "SHOVE!" if shove_flash else "Auto-Recover+Walk"
+
+                    st = tw.step(vx=vx, vy=vy, wz=wz, head_cmd=head_cmd)
+                    i_recent = tw.i_log[-10:]
+                    v_recent = tw.v_log[-10:]
+                    i_20ms = float(np.mean(i_recent))
+                    v_2ms_min = float(np.min(v_recent))
+                    v_stage_min = min(v_stage_min, v_2ms_min)
+                    i_stage_pk = max(i_stage_pk, i_20ms)
+
+                    # Smoothly pan camera XY lookat to keep the duck centered without fighting mouse orbit
+                    v.cam.lookat[0] += 0.12 * (float(tw.d.qpos[0]) - float(v.cam.lookat[0]))
+                    v.cam.lookat[1] += 0.12 * (float(tw.d.qpos[1]) - float(v.cam.lookat[1]))
+                    v.cam.lookat[2] = 0.15
+
+                    hud_str = f"[{hud_tag}] {sub} | {st} | V={v_2ms_min:.2f}V (min {v_stage_min:.2f}V) | I={i_20ms:.1f}A"
+                    _update_3d_hud(v, tw.d.qpos[:3], hud_str, v_2ms_min, highlight_red=shove_flash)
+                    v.sync()
+
+                    if t % 25 == 0:
+                        print(
+                            f"  t={t*0.02:4.1f}s | {sub:17s} | 状态={st:7s} | 母线最低={v_2ms_min:4.2f}V "
+                            f"(本关极值 {v_stage_min:4.2f}V) | 20ms电流={i_20ms:5.2f}A (峰值 {i_stage_pk:5.2f}A)",
+                            flush=True,
+                        )
+
+                    global_ticks += 1
+                    if max_ticks > 0 and global_ticks >= max_ticks:
+                        return
+                    elapsed = time.perf_counter() - t0
+                    if elapsed < 0.02:
+                        time.sleep(0.02 - elapsed)
+
+            if not loop_forever:
+                break
+    os._exit(0)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="1:1 Selected Hardware Digital Twin Test & 3D Visual Showcase")
+    ap.add_argument("--viewer", action="store_true", help="Open interactive 3D MuJoCo live showcase of all 6 stages")
+    ap.add_argument("--once", action="store_true", help="Exit after playing the 6 stages once in --viewer mode")
+    args = ap.parse_args()
+    if args.viewer:
+        run_visual_showcase(loop_forever=not args.once)
+    else:
+        run_all_tests()
+
+
 if __name__ == "__main__":
-    run_all_tests()
+    main()

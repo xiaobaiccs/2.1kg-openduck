@@ -1,0 +1,10 @@
+# Minimal, OOM-safe Raspberry Pi Zero 2W dependencies for Open Duck Mini V2
+# Deliberately strips unused openai & legacy git pypot to avoid 512MB RAM OOM / build failures.
+numpy>=1.24,<2.3
+onnxruntime>=1.16
+pyserial>=3.5
+adafruit-blinka>=8.30
+adafruit-extended-bus>=1.0.2
+adafruit-circuitpython-bno055>=5.4.12
+adafruit-circuitpython-bno08x>=1.2.6
+pygame>=2.5

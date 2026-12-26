@@ -25,7 +25,49 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 import numpy as np
 
-from mini_bdx_runtime.buttons import Buttons
+try:
+    from mini_bdx_runtime.buttons import Buttons
+except ImportError:
+    class _Button:
+        def __init__(self) -> None:
+            self.last_pressed_time = time.time()
+            self.timeout = 0.2
+            self.is_pressed = False
+            self.triggered = False
+            self.released = True
+
+        def update(self, value: bool) -> None:
+            if self.is_pressed and not value:
+                self.released = True
+            self.is_pressed = bool(value)
+            if self.released and self.is_pressed and (time.time() - self.last_pressed_time > self.timeout):
+                self.triggered = True
+                self.last_pressed_time = time.time()
+            else:
+                self.triggered = False
+            if self.is_pressed:
+                self.released = False
+
+    class Buttons:  # type: ignore[no-redef]
+        def __init__(self) -> None:
+            self.A = _Button()
+            self.B = _Button()
+            self.X = _Button()
+            self.Y = _Button()
+            self.LB = _Button()
+            self.RB = _Button()
+            self.dpad_up = _Button()
+            self.dpad_down = _Button()
+
+        def update(self, A, B, X, Y, LB, RB, dpad_up, dpad_down) -> None:
+            self.A.update(A)
+            self.B.update(B)
+            self.X.update(X)
+            self.Y.update(Y)
+            self.LB.update(LB)
+            self.RB.update(RB)
+            self.dpad_up.update(dpad_up)
+            self.dpad_down.update(dpad_down)
 
 # Hardware velocity & head angle ranges matching omni velocity policy (-0.25..0.30 m/s)
 X_RANGE = (-0.25, 0.30)
@@ -131,11 +173,13 @@ class WebController:
         self,
         host: str = "0.0.0.0",
         port: int = 8080,
-        watchdog_s: float = 0.40,
+        watchdog_s: float = 0.45,
         telemetry_hz: float = 15.0,
         html_path: Optional[Path] = None,
         only_head_control: bool = False,
         preview_mode: bool = False,
+        default_speed_limit: Optional[float] = None,
+        default_audio_target: Optional[str] = None,
     ):
         self.host = host
         self.port = int(port)
@@ -152,7 +196,18 @@ class WebController:
         self._last_commands = np.zeros(7, dtype=np.float32)
         self._left_trigger = 0.0
         self._right_trigger = 0.0
-        self._speed_limit = 1.0
+        # Real-hardware mode defaults to 🛡️25% first-flight gear & dual/onboard audio
+        self._default_speed_limit = (
+            _clamp(float(default_speed_limit), 0.25, 1.0)
+            if default_speed_limit is not None
+            else (0.75 if self.preview_mode else 0.25)
+        )
+        self._speed_limit = self._default_speed_limit
+        self._default_audio_target = (
+            str(default_audio_target)
+            if default_audio_target in ("phone", "pc", "both")
+            else ("phone" if self.preview_mode else "both")
+        )
 
         self._held_buttons: Dict[str, bool] = {
             "A": False,
@@ -183,24 +238,28 @@ class WebController:
             "vy_cmd": 0.0,
             "wz_cmd": 0.0,
             "head_mode": self.head_control_mode,
-            "speed_limit": 1.0,
+            "speed_limit": self._speed_limit,
+            "default_speed_limit": self._default_speed_limit,
             "freq_offset": 0.0,
             "paused": False,
             "projector": False,
             "preview_mode": self.preview_mode,
             "control_hz": 50.0,
             "watchdog_tripped": False,
-            "audio_target": "phone",
+            "audio_target": self._default_audio_target,
+            "default_audio_target": self._default_audio_target,
             "sound_pool": "duck",
             "auto_sfx": True,
             "battery_v": None,
+            "max_temp_c": None,
+            "fault_reason": "",
             "torque_on": True,
             "standup_only": False,
             "allow_flip": True,
         }
         # Extra non-XBox hooks (e.g. preview fall trigger or explicit mode requests)
         self._pending_actions: Set[str] = set()
-        self._audio_target: str = "phone"  # "phone" | "pc" | "both"
+        self._audio_target: str = self._default_audio_target  # "phone" | "pc" | "both"
         self._sound_pool: str = "duck"     # "duck" | "all"
         self._auto_sfx: bool = True
         self._sound_catalog: List[Dict[str, str]] = []

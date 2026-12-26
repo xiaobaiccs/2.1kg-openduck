@@ -70,7 +70,7 @@ DEFAULT_HOME_CTRL = np.array(
     dtype=np.float64,
 )
 
-DEFAULT_JOINT_LO = np.array(
+RAW_XML_JOINT_LO = np.array(
     [
         -0.52359878, -0.43633231, -1.22173048, -1.57079633, -1.57079633,
         -0.34906585, -0.78539816, -2.79252680, -0.52359878,
@@ -79,7 +79,7 @@ DEFAULT_JOINT_LO = np.array(
     dtype=np.float64,
 )
 
-DEFAULT_JOINT_HI = np.array(
+RAW_XML_JOINT_HI = np.array(
     [
         0.52359878, 0.43633231, 0.52359878, 1.57079633, 1.57079633,
         1.13446401, 0.78539816, 2.79252680, 0.52359878,
@@ -87,6 +87,11 @@ DEFAULT_JOINT_HI = np.array(
     ],
     dtype=np.float64,
 )
+
+# 0.045 rad (~2.58 deg) inward software safety buffer from XML hard mechanical stops
+DEFAULT_SOFT_MARGIN_RAD: float = 0.045
+DEFAULT_JOINT_LO = RAW_XML_JOINT_LO + DEFAULT_SOFT_MARGIN_RAD
+DEFAULT_JOINT_HI = RAW_XML_JOINT_HI - DEFAULT_SOFT_MARGIN_RAD
 
 # Exact 5-DoF kinematic chains extracted from open_duck_mini_v2_standup.xml (trunk_assembly -> foot_assembly)
 _SQRT_HALF = math.sqrt(0.5)
@@ -168,14 +173,19 @@ class DualPolicyCore:
     WALK_SLEW = 0.1048
     FLIP_SLEW = 0.1048
     FLIP_TICKS_PER_WP = 18
-    FLIP_WAYPOINTS_RIGHT = np.array(
-        [
-            [-0.484, -0.396, -1.182, 0.878, -0.388, 0.238, 0.305, -1.568, -0.484, 0.119, -0.396, -0.040, 0.872, -1.531],
-            [-0.325, 0.352, -0.411, 0.993, -1.234, -0.166, -0.124, -1.348, 0.302, -0.082, 0.028, 1.097, 1.531, -0.222],
-            [-0.199, 0.118, -0.179, 1.531, 1.253, 0.444, -0.745, 0.482, -0.053, -0.366, -0.214, 1.182, 1.455, -0.676],
-            [0.484, 0.143, -0.577, 0.231, -0.256, 0.062, -0.461, 0.672, -0.016, -0.484, -0.396, 1.148, 1.531, 0.040],
-        ],
-        dtype=np.float64,
+    # FLIP waypoints clipped >= 0.045 rad (~2.58 deg) inside XML mechanical stops to prevent shell impact
+    FLIP_WAYPOINTS_RIGHT = np.clip(
+        np.array(
+            [
+                [-0.484, -0.396, -1.182, 0.878, -0.388, 0.238, 0.305, -1.568, -0.484, 0.119, -0.396, -0.040, 0.872, -1.531],
+                [-0.325, 0.352, -0.411, 0.993, -1.234, -0.166, -0.124, -1.348, 0.302, -0.082, 0.028, 1.097, 1.531, -0.222],
+                [-0.199, 0.118, -0.179, 1.531, 1.253, 0.444, -0.745, 0.482, -0.053, -0.366, -0.214, 1.182, 1.455, -0.676],
+                [0.484, 0.143, -0.577, 0.231, -0.256, 0.062, -0.461, 0.672, -0.016, -0.484, -0.396, 1.148, 1.531, 0.040],
+            ],
+            dtype=np.float64,
+        ),
+        DEFAULT_JOINT_LO,
+        DEFAULT_JOINT_HI,
     )
     _MIRROR_PERM = [9, 10, 11, 12, 13, 5, 6, 7, 8, 0, 1, 2, 3, 4]
     _MIRROR_SIGN = np.array(
@@ -214,25 +224,42 @@ class DualPolicyCore:
         yaw_cmd_scale: Optional[float] = None,
         allow_flip: bool = True,
         qd_ema_alpha: float = 1.0,
+        enable_recovery_fuse: bool = True,
+        max_recovery_rounds: int = 2,
+        max_recovery_sec: float = 10.0,
+        onnx_threads: int = 1,
     ):
         self.control_dt = float(control_dt)
         self.delay_ticks = int(delay_ticks)
         self.heading_hold = bool(heading_hold)
         self.allow_flip = bool(allow_flip)
         self.qd_ema_alpha = float(np.clip(qd_ema_alpha, 0.1, 1.0))
+        self.enable_recovery_fuse = bool(enable_recovery_fuse)
+        self.max_recovery_rounds = max(1, int(max_recovery_rounds))
+        self.max_recovery_ticks = max(100, int(round(float(max_recovery_sec) / max(self.control_dt, 1e-3))))
         self.yaw_cmd_scale = self.YAW_CMD_SCALE if yaw_cmd_scale is None else float(yaw_cmd_scale)
         self.heading_target: Optional[float] = None
         self.yaw_est: float = 0.0
         self.last_z_est: float = 0.163
+        self.recovery_fault: bool = False
+        self.fault_reason: str = ""
 
         self.default_ctrl = (DEFAULT_HOME_CTRL if default_ctrl is None else np.asarray(default_ctrl, dtype=np.float64)).copy()
-        self.j_lo = (DEFAULT_JOINT_LO if j_lo is None else np.asarray(j_lo, dtype=np.float64)).copy()
-        self.j_hi = (DEFAULT_JOINT_HI if j_hi is None else np.asarray(j_hi, dtype=np.float64)).copy()
+        self.j_lo = (DEFAULT_JOINT_LO if j_lo is None else np.maximum(np.asarray(j_lo, dtype=np.float64), DEFAULT_JOINT_LO)).copy()
+        self.j_hi = (DEFAULT_JOINT_HI if j_hi is None else np.minimum(np.asarray(j_hi, dtype=np.float64), DEFAULT_JOINT_HI)).copy()
         self.nu = len(self.default_ctrl)
 
-        self.standup_sess = ort.InferenceSession(str(standup_onnx), providers=["CPUExecutionProvider"])
+        # Lock ONNX Runtime to single thread on Pi Zero 2W to eliminate 4-core spinlock jitter at 50 Hz
+        sess_opts = ort.SessionOptions()
+        n_thr = max(1, int(onnx_threads))
+        sess_opts.intra_op_num_threads = n_thr
+        sess_opts.inter_op_num_threads = 1
+        sess_opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+
+        self.standup_sess = ort.InferenceSession(str(standup_onnx), sess_options=sess_opts, providers=["CPUExecutionProvider"])
         self.standup_in = self.standup_sess.get_inputs()[0].name
-        self.walk_sess = ort.InferenceSession(str(walk_onnx), providers=["CPUExecutionProvider"])
+        self.walk_sess = ort.InferenceSession(str(walk_onnx), sess_options=sess_opts, providers=["CPUExecutionProvider"])
         self.walk_in = self.walk_sess.get_inputs()[0].name
         self.walk_is_velocity = int(self.walk_sess.get_inputs()[0].shape[1]) == 51
         self.nb_steps_in_period = 30
@@ -267,6 +294,10 @@ class DualPolicyCore:
         self.flip_wp_idx = 0
         self.flip_wp_tick = 0
         self.flip_attempts = 0
+        self.recovery_rounds = 0
+        self.recovery_elapsed_ticks = 0
+        self.recovery_fault = False
+        self.fault_reason = ""
         self.flip_seq = self.FLIP_WAYPOINTS_RIGHT
         self.qd_filt = np.zeros(self.nu, dtype=np.float32)
 
@@ -372,6 +403,22 @@ class DualPolicyCore:
         flip_ok = self.allow_flip if allow_flip is None else bool(allow_flip)
 
         # 1. Finite-state transitions (100% proprioceptive: pg + leg-FK z_est + gyro)
+        if self.state == "FAULT_STUCK":
+            return self.prev_target.copy(), self.state
+
+        if self.state in ("STANDUP", "FLIP"):
+            # Reset recovery timer whenever robot is upright (prevents false trip in --standup-only!)
+            if pg[2] < -0.85 and z_est > 0.135:
+                self.recovery_elapsed_ticks = 0
+                self.recovery_rounds = 0
+            else:
+                self.recovery_elapsed_ticks += 1
+                if self.enable_recovery_fuse and self.recovery_elapsed_ticks >= self.max_recovery_ticks:
+                    self.state = "FAULT_STUCK"
+                    self.recovery_fault = True
+                    self.fault_reason = f"连续翻身/起立超过 {self.recovery_elapsed_ticks * self.control_dt:.1f}s 未成功，触发防烧熔断"
+                    return self.prev_target.copy(), self.state
+
         if self.state == "WALK":
             if pg[2] > -0.70 or z_est < 0.11:
                 self.fall_ticks += 1
@@ -384,6 +431,8 @@ class DualPolicyCore:
                 self.stable_ticks = 0
                 self.standup_ticks = 0
                 self.flip_attempts = 0
+                self.recovery_rounds = 0
+                self.recovery_elapsed_ticks = 0
                 self.head_active = False
         elif self.state == "FLIP":
             if (self.flip_wp_idx > 0 or self.flip_wp_tick > 2) and self._is_prone_ready(pg):
@@ -413,15 +462,25 @@ class DualPolicyCore:
                 self.walk_motor_targets = self.prev_target.copy()
                 self.fall_ticks = 0
                 self.flip_attempts = 0
+                self.recovery_rounds = 0
+                self.recovery_elapsed_ticks = 0
                 self.head_cmd = self.prev_target[self.HEAD].copy()
                 self.head_active = False
             else:
                 self.standup_ticks += 1
+                timed_out_fallen = self.standup_ticks >= 120 and pg[2] > -0.65
+                if timed_out_fallen:
+                    self.recovery_rounds += 1
+                    if self.enable_recovery_fuse and self.recovery_rounds >= self.max_recovery_rounds:
+                        self.state = "FAULT_STUCK"
+                        self.recovery_fault = True
+                        self.fault_reason = f"连续翻身起立失败满 {self.recovery_rounds} 轮，触发防烧熔断"
+                        return self.prev_target.copy(), self.state
                 if flip_ok and (
                     (self.standup_ticks >= 10 and self._need_flip_to_prone(pg) and self.flip_attempts < 4)
-                    or (self.standup_ticks >= 120 and pg[2] > -0.65)
+                    or timed_out_fallen
                 ):
-                    self._start_flip(pg, reset_attempts=(self.standup_ticks >= 120))
+                    self._start_flip(pg, reset_attempts=timed_out_fallen)
 
         # 2. Compute rate-limited, hard-clamped 14-joint target
         if self.state == "FLIP":

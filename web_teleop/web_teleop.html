@@ -1326,7 +1326,8 @@
 
       const DEADZONE = 0.08;
       let useExpoCurve = true;
-      let speedLimit = 0.75;
+      let speedLimit = 0.25;
+      let serverDefaultsApplied = false;
       let isPaused = false;
       let headMode = false;
       let lbHeld = false;
@@ -1720,6 +1721,14 @@
         refreshStickReadouts();
       }
 
+      function applySpeedGearUI(val) {
+        speedLimit = Number(val);
+        document.querySelectorAll(".gear-btn").forEach((b) => {
+          b.classList.toggle("selected", Math.abs(Number(b.dataset.gear) - speedLimit) < 0.02);
+        });
+        refreshStickReadouts();
+      }
+
       function connectWS() {
         if (reconnectTimer) clearTimeout(reconnectTimer);
         const proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -1728,10 +1737,9 @@
         ws.onopen = () => {
           connDot.classList.add("online");
           connText.textContent = "已连接";
+          serverDefaultsApplied = false;
           sendRaw({ type: "ping", ts: performance.now() });
-          pushAudioConfig();
           loadSoundCatalog();
-          scheduleSend(true);
         };
 
         ws.onmessage = (ev) => {
@@ -1750,10 +1758,30 @@
             return;
           }
           if (msg.type === "telemetry") {
+            if (!serverDefaultsApplied) {
+              serverDefaultsApplied = true;
+              const defGear = typeof msg.default_speed_limit === "number"
+                ? msg.default_speed_limit
+                : (msg.preview_mode ? 0.75 : 0.25);
+              applySpeedGearUI(defGear);
+              if (!msg.preview_mode && typeof msg.default_audio_target === "string") {
+                audioTarget = msg.default_audio_target;
+                syncAudioUI();
+              }
+              pushAudioConfig();
+              scheduleSend(true);
+            }
             const st = msg.paused ? "PAUSED" : (msg.state || "WALK");
             statePill.dataset.state = st;
-            statePill.textContent = msg.watchdog_tripped ? `${st} · 保护归零` : st;
-            el("rightModeTag").textContent = st;
+            if (msg.fault_reason) {
+              statePill.textContent = `${st} · 故障熔断`;
+              statePill.title = msg.fault_reason;
+              el("rightModeTag").textContent = msg.fault_reason.slice(0, 18);
+            } else {
+              statePill.textContent = msg.watchdog_tripped ? `${st} · 保护归零` : st;
+              statePill.title = "";
+              el("rightModeTag").textContent = st;
+            }
             setPausedUI(Boolean(msg.paused));
             if (typeof msg.head_mode === "boolean" && msg.head_mode !== headMode) {
               setHeadModeUI(msg.head_mode);
@@ -1801,11 +1829,15 @@
             torqueOffBtn.classList.toggle("selected", !torqueOn);
             torqueOffBtn.textContent = torqueOn ? "🫳 软卸力" : "🫳 已卸力";
 
-            if (typeof msg.battery_v === "number" && msg.battery_v > 0) {
+            const hasV = typeof msg.battery_v === "number" && msg.battery_v > 0;
+            const hasT = typeof msg.max_temp_c === "number" && msg.max_temp_c > 0;
+            if (hasV || hasT) {
               const hz = Number(msg.control_hz ?? 50).toFixed(0);
+              const vPart = hasV ? `🔋 ${msg.battery_v.toFixed(2)}V` : "🔋 --V";
+              const tPart = hasT ? ` · 🌡️${msg.max_temp_c.toFixed(0)}℃` : "";
               battPill.style.display = "";
-              battPill.textContent = `🔋 ${msg.battery_v.toFixed(2)}V · ${hz}Hz`;
-              battPill.classList.toggle("low-batt", msg.battery_v < 6.8);
+              battPill.textContent = `${vPart}${tPart} · ${hz}Hz`;
+              battPill.classList.toggle("low-batt", (hasV && msg.battery_v < 6.8) || (hasT && msg.max_temp_c >= 65));
             } else {
               battPill.style.display = "none";
             }
@@ -1828,10 +1860,11 @@
         }
       }, 150);
 
-      // Deadman safety on tab switch / window blur
+      // Deadman safety on tab switch / lock screen / window blur
       document.addEventListener("visibilitychange", () => {
         if (document.hidden) emergencyStopZero();
       });
+      window.addEventListener("pagehide", emergencyStopZero);
       window.addEventListener("blur", emergencyStopZero);
 
       // ─────────── Buttons & Sliders Wiring ───────────
