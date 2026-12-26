@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Open Duck Mini V2 树莓派 Zero 2W 一键 Wi-Fi 热点（AP）/ 路由器（STA）切换脚本
-# 适用于 Raspberry Pi OS Bookworm / NetworkManager (nmcli)
+# 适用于 Raspberry Pi OS Bookworm / Trixie + NetworkManager (nmcli)
 #
 # 用法：
-#   sudo bash wifi_ap_switch.sh ap                 # 开启户外热点 OpenDuck-V2 (密码 openduck123, IP 192.168.4.1)
-#   sudo bash wifi_ap_switch.sh ap MyDuck 12345678 # 自定义热点名与密码
-#   sudo bash wifi_ap_switch.sh sta                # 切回连接家用路由器 / 手机热点
-#   bash wifi_ap_switch.sh status                  # 查看当前 Wi-Fi 模式与 IP
+#   sudo bash deploy/wifi_ap_switch.sh ap                 # 开启户外热点 OpenDuck-V2 (密码 openduck123, IP 192.168.4.1)
+#   sudo bash deploy/wifi_ap_switch.sh ap MyDuck 12345678 # 自定义热点名与密码
+#   sudo bash deploy/wifi_ap_switch.sh sta                # 切回连接家用路由器 / 手机热点
+#   bash deploy/wifi_ap_switch.sh status                  # 查看当前 Wi-Fi 模式与 IP
 
 set -euo pipefail
 
@@ -18,7 +18,7 @@ AP_IP="192.168.4.1/24"
 
 if ! command -v nmcli >/dev/null 2>&1; then
   echo "[错误] 未找到 nmcli（NetworkManager）。"
-  echo "请确认使用 Raspberry Pi OS Bookworm 或安装 network-manager。"
+  echo "请确认使用 Raspberry Pi OS Bookworm/Trixie 或安装 network-manager。"
   exit 1
 fi
 
@@ -34,10 +34,18 @@ case "$MODE" in
       echo "[错误] Wi-Fi WPA2 密码长度必须 >= 8 位。"
       exit 1
     fi
-    echo ">>> 正在切换 ${IFACE} 为自建热点 AP 模式: SSID=${AP_SSID} ..."
+    # Ignore SIGHUP so cutting over from SSH Wi-Fi never aborts the script mid-configuration!
+    trap '' HUP
+    echo ">>> 正在预配置 ${IFACE} 2.4GHz 热点 ${AP_SSID} (${AP_IP}) 并原子拉起..."
     nmcli connection delete "$CON_NAME" >/dev/null 2>&1 || true
-    nmcli device wifi hotspot ifname "$IFACE" con-name "$CON_NAME" ssid "$AP_SSID" password "$AP_PSK"
-    nmcli connection modify "$CON_NAME" ipv4.addresses "$AP_IP" ipv4.method shared
+    nmcli connection add type wifi ifname "$IFACE" con-name "$CON_NAME" autoconnect no ssid "$AP_SSID" \
+      802-11-wireless.mode ap \
+      802-11-wireless.band bg \
+      ipv4.method shared \
+      ipv4.addresses "$AP_IP" \
+      ipv6.method ignore \
+      wifi-sec.key-mgmt wpa-psk \
+      wifi-sec.psk "$AP_PSK"
     nmcli connection up "$CON_NAME"
     echo ">>> 已开启！手机连接 Wi-Fi「${AP_SSID}」（密码: ${AP_PSK}），"
     echo "    浏览器打开: http://192.168.4.1:8080"
@@ -47,6 +55,7 @@ case "$MODE" in
       echo "请使用 sudo 运行：sudo bash $0 sta"
       exit 1
     fi
+    trap '' HUP
     echo ">>> 正在关闭 AP 热点并切回日常 Wi-Fi 客户端模式..."
     nmcli connection down "$CON_NAME" >/dev/null 2>&1 || true
     nmcli connection delete "$CON_NAME" >/dev/null 2>&1 || true

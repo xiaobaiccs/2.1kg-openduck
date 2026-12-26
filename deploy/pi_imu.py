@@ -74,6 +74,7 @@ class PiImu:
         self._last_ok_mono = 0.0
         self._ok_count = 0
         self._drop_count = 0
+        self._hz_ema = 0.0
         self._stop = False
 
         self._backend, self.chip_name = self._init_hardware(chip_preference)
@@ -116,10 +117,16 @@ class PiImu:
                     from adafruit_bno08x.i2c import BNO08X_I2C
 
                     dev = BNO08X_I2C(i2c, address=addr)
-                    dev.enable_feature(BNO_REPORT_GAME_ROTATION_VECTOR)
-                    dev.enable_feature(BNO_REPORT_GYROSCOPE)
+                    # Explicitly request 100 Hz (10000 us); default is 50000 us (20 Hz), 2.5x too slow for 50 Hz RL!
+                    report_us = max(5000, int(round(1_000_000.0 / max(self.sampling_hz, 50.0))))
+                    try:
+                        dev.enable_feature(BNO_REPORT_GAME_ROTATION_VECTOR, report_us)
+                        dev.enable_feature(BNO_REPORT_GYROSCOPE, report_us)
+                    except TypeError:
+                        dev.enable_feature(BNO_REPORT_GAME_ROTATION_VECTOR)
+                        dev.enable_feature(BNO_REPORT_GYROSCOPE)
                     time.sleep(0.08)
-                    return ("bno08x", dev), f"BNO08X@0x{addr:02X}({self.bus_label},GameQuat-6Axis)"
+                    return ("bno08x", dev), f"BNO08X@0x{addr:02X}({self.bus_label},GameQuat-6Axis,{1_000_000 // report_us}Hz)"
                 except Exception as exc:
                     errors.append(f"BNO08X@0x{addr:02X}: {exc}")
 
@@ -231,11 +238,16 @@ class PiImu:
             fwd_w = rmat_ws @ rot_snap[0, :]
             yaw_6axis = math.atan2(float(fwd_w[1]), float(fwd_w[0]))
 
+            now_ok = time.monotonic()
             with self._lock:
+                if self._last_ok_mono > 0.0:
+                    inst_dt = max(now_ok - self._last_ok_mono, 1e-4)
+                    inst_hz = 1.0 / inst_dt
+                    self._hz_ema = inst_hz if self._hz_ema <= 0.0 else (0.9 * self._hz_ema + 0.1 * inst_hz)
                 self._gyro = gyro_cal
                 self._pg = pg_cal
                 self._yaw_6axis = yaw_6axis
-                self._last_ok_mono = time.monotonic()
+                self._last_ok_mono = now_ok
                 self._ok_count += 1
 
             elapsed = time.monotonic() - t0
@@ -267,6 +279,7 @@ class PiImu:
                 "bus": self.bus_label,
                 "ok_count": self._ok_count,
                 "drop_count": self._drop_count,
+                "hz": round(self._hz_ema, 1),
             }
 
     def stop(self) -> None:

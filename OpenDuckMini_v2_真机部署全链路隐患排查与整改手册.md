@@ -1,7 +1,7 @@
 # Open Duck Mini V2 真机部署全链路隐患排查、检验过程与整改手册
 
 > **适用项目**：`e:\duck-lab`（`v12d_l4` 51D 俯卧起立 + 路线 A 仰卧翻身 + `omni_v11_s18_model_7600` 51D 全向高抬腿行走 + 树莓派 Zero 2W 手机网页无线遥控）  
-> **文档定位**：完整记录从「初版部署方案」→「1:1 选定硬件数字孪生压降测试」→「第一轮架构交叉审查」→「第二轮固件寄存器/串口协议/物理配重深挖复核」→「动手前第三轮终审实测」全过程查出的 **27 项真机致命/严重/中等隐患、实测检验过程与定版根治方案（已全部修改落盘并通过回归验证）**。
+> **文档定位**：完整记录从「初版部署方案」→「1:1 选定硬件数字孪生压降测试」→「第一轮架构交叉审查」→「第二轮固件寄存器/串口协议/物理配重深挖复核」→「动手前第三轮终审实测」→「第四轮新手零经验开箱+红队实测」全过程查出的 **40 项（27 + 13）真机致命/高危/中等隐患、实测检验过程与定版根治方案（已全部修改落盘并通过回归验证）**。
 
 ---
 
@@ -82,6 +82,26 @@
 | **X-05** | **固定 `0.45 rad/0.8s` 堵转阈值误杀 `C001 6.9V` 正常仰卧起立 + `Protection_Current=500` 满电误杀 + 4 项漏设 EEPROM**。 | 孪生实测 `C001 6.9V` 仰卧 `>0.45 rad` 持续 `0.98s`；`8.4V` 单轴峰值 `3.36A`。 | 堵转改为分状态+`|qd|<0.25` 静止耦合判据；`configure_servo_safe.py` 补全 `Return_Delay(7)=0`、`Max/Min_V(14/15)=90/45`、`Unloading(19)=44`、`ProtCurr(28)=600`。 |
 | **X-06** | **仓库存在两份 `web_controller.py / web_teleop.html`**，`pi_run_duck.py` 加载的是 `Open_Duck_Mini_Runtime/.../` 而非根目录 `web_teleop/`。 | `Get-FileHash` 与 `pi_run_duck.py` 导入路径核对。 | 两份完全同步更新（真机默认 `25%` 首飞挡 + 双端外放 + 温度/故障 HUD + `pagehide` 锁屏归零）。 |
 | **X-07** | **`wifi_ap_switch.sh ap` 依赖 `dnsmasq-base` + Excel 汇总公式漏算 `必买(关键避坑)` 与 `强烈推荐`**。 | 审查 `wifi_ap_switch.sh` 与 Excel 公式 `SUMIF`。 | `setup_pi.sh` 自动安装 `dnsmasq-base`；Excel 公式全面改为通配符 `SUMIF(..., "必买*")` / `"强烈推荐*"` 零漏算。 |
+
+---
+
+### （六）🔴 第四轮「新手从零开箱 + 红队实测」新增补查雷区（13 项 —— 累计 40 项全链路闭环）
+
+| 编号 | 级别 | 实测抓出的真机致命/高危隐患 | 证据（源码行 / 官方手册 / 物理仿真） | 已落盘根治方案 |
+| :---: | :---: | :--- | :--- | :--- |
+| **R-01** | 🔴 | **微雪板仅 2 个 5264 口、USB 为跳线帽 `B` 非拨码、5264-3P 左右口诀与 CN5 原理图相反** | Waveshare 官方 Wiki & 原理图 `CN5` (`Pin1=DATA, Pin2=VCC, Pin3=GND`)。 | 文档改为以 PCB 丝印 + 万用表通断档实测为唯一准绳；明确跳线帽插 `B` 与头颈 DATA 挂接/并线方案。 |
+| **R-02** | 🟠 | **点焊 2S1P VTC6 电池尺寸上限 `≤68×37×20mm` 过小买不到** | CAD 实测 `holder.stl = 76.0×41.0×20.0 mm`；两节 18650+BMS 实物 `70~75×38×21 mm`。 | 清单/Excel/指南放宽并对齐为 **`≤75×40×21 mm`**。 |
+| **R-03** | 🟠 | **国产 `GY-BNO085/055` 紫板 `PS0/PS1` 焊盘与 LDO 压降排错盲区** | GY 模块手册：`PS0/PS1` 非 `0/0` 切 UART/SPI；部分 LDO 接 `3.3V→VIN` 压降过低。 | 清单/指南补全确认 `PS0/PS1` 悬空拉低与万用表测 `3VO ≥ 3.0V` 排错步骤。 |
+| **R-04** | 🔴 | **`head_yaw` 跨 `0/4095` 接缝时 Guard 2 失明，触发 `359.5°` 暴力反转绞断跨颈线** | 数值复现：`offset=+0.40 rad` 碰过 `4092→5` 后 `% 2π` 解包令 `|dq|=0.019 rad` 躲过 Guard 2，下发 `4095` 反转 `359.5°`。 | ① Guard 2 增加原生 12-bit `|Δraw_pos| > 700` ticks 瞬断保护；② `write_targets` 强制裁剪 `[35, 4060]`；③ 巫师对 `head_yaw` 施 `±14°` 强制禁飞预警。 |
+| **R-05** | 🟠 | **单颗舵机丢帧时 `sync_read` 连续两次阻塞 `6.5ms`，总耗时 `13ms` 挤爆 `20ms` 拍周期** | `feetech_bus.py` 固定串口 `timeout=6.5ms` 与 `deadline=9.38ms` 叠加。 | `_read_exact_packets()` 按剩余 deadline 动态限幅 `min(rem, 2ms)`，最坏阻塞锁死在 `≤9.5ms`。 |
+| **R-06** | 🔴 | **`soft_land_and_limp()` 硬编码蹲伏角实测把鸭子往后掀翻，头部砸地速度反增 `+59%`** | MuJoCo 物理实测：直接断电 `|vz|=0.432 m/s`；旧版蹲伏把机身掰成 `-16.8°` 后仰砸头 `|vz|=0.686 m/s`。 | 经 MuJoCo 寻优改为平衡前蹲 + 低头收颌 + RAM 力矩缓降 (`450→250→120→50→0`)，实测稳健前倾轻落。 |
+| **R-07** | 🔴 | **按大红 `E-STOP` 后仍保持 `100% Torque ON` 且跳过全部 5 重防烧护盾** | `pi_run_duck.py` 暂停分支跳出保护循环，卡死时拍 E-STOP 电机满力矩死憋。 | 大红 `E-STOP` 改为直立软着陆卸力 / 倾斜 `0ms` 瞬断 `Torque OFF`；暂停态若仍带力亦持续执行过温保护；恢复软上电捕获总线异常不崩进程。 |
+| **R-08** | 🔴 | **首推的 `BNO085/BNO08X` 未传 `report_interval` 默认仅跑 `20 Hz`** | `adafruit-circuitpython-bno08x` 默认 `50000 us (20 Hz)`，慢于 50Hz 策略 2.5 倍。 | `pi_imu.py` 显式传 `report_interval=10000` (`100 Hz`)；`preflight_wizard.py` 新增实测 IMU 刷新率 `≥45 Hz` 验收。 |
+| **R-09** | 🔴 | **Bookworm `vc4-kms-v3d` HDMI 占 `card 0` 令 `hw:0,0` 喇叭 100% 静音；`config.txt` 漏 `[all]`** | Bookworm 官方文档与 `setup_pi.sh` 审查。 | `setup_pi.sh` 自动加 `vc4-kms-v3d,noaudio`、`[all]` 节头与按声卡名 **`sndrpihifiberry`** 绑定 `/etc/asound.conf`。 |
+| **R-10** | 🔴 | **孤立 venv + `pip install pygame` 在 512MB Pi Zero 2W 上易编译失败/OOM + NumPy 2 ABI 风险** | `setup_pi.sh` 与 `requirements_pi.txt` 审查。 | 改 `--system-site-packages` + `python3-rpi-lgpio` + `--no-cache-dir` + 锁 `numpy<2.0`；移除 `pygame`，`pi_run_duck.py` 改用原生零依赖 `aplay` + PCM 音量限幅 `0.75`。 |
+| **R-11** | 🟠 | **SSH 执行 `wifi_ap_switch.sh ap` 时断网发 `SIGHUP` 杀脚本，热点卡死 `10.42.0.1`** | `nmcli device wifi hotspot` 立即断网导致后续 `modify 192.168.4.1` 未执行；缺 `band bg`。 | `trap '' HUP` + `nmcli connection add` 一次性预配 `mode ap` / `band bg` / `192.168.4.1/24` 后原子 `up`。 |
+| **R-12** | 🟠 | **手机横屏隐藏故障原因且 `LIMP` 状态徽章是死代码** | `web_teleop.html` 横屏隐藏 `.pad-footer-badge` 且 `msg.paused` 覆盖了 `LIMP`。 | 新增横竖屏全可见顶部红色 `#faultBanner` 告警条，`torque_on===false` 明确显示 `LIMP · 已卸力`。 |
+| **R-13** | 🔴 | **干净 `git clone` 后按指南开热点报 `No such file`，且缺 44 个打印 STL 与装配图指引** | `.gitignore` 排除 `Open_Duck_Mini/` 与 `Open_Duck_Mini_Runtime/`。 | 热点命令统一为 `deploy/wifi_ap_switch.sh ap`；清单与指南写明 `git clone https://github.com/apirrone/Open_Duck_Mini.git` 获取打印 STL 与图文。 |
 
 ---
 

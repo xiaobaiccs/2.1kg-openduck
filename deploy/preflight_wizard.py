@@ -360,17 +360,25 @@ def main() -> None:
             q_raw = np.mean(np.vstack(reads), axis=0)
             solved = np.array([wrap_angle_pi(float(q_raw[i] - ref_vec[i])) for i in range(14)], dtype=np.float64)
             warn_joints = []
+            head_yaw_danger = False
             for idx, name in enumerate(JOINT_NAMES):
                 offsets_dict[name] = round(float(solved[idx]), 5)
                 deg_off = math.degrees(float(solved[idx]))
                 lo_t = int(round((DEFAULT_JOINT_LO[idx] + solved[idx]) * TICK_PER_RAD)) + CENTER_TICK
                 hi_t = int(round((DEFAULT_JOINT_HI[idx] + solved[idx]) * TICK_PER_RAD)) + CENTER_TICK
                 seam_warn = " [!!跨0/4095接缝，请重装舵盘!!]" if (lo_t < HW_LIMIT_SAFE_MIN_TICK or hi_t > HW_LIMIT_SAFE_MAX_TICK) else ""
-                horn_warn = " <-- [偏差>23°，建议拔舵盘重套一格花键]" if abs(solved[idx]) > 0.40 else ""
+                if name == "head_yaw" and abs(solved[idx]) > 0.25:
+                    horn_warn = " <-- [🔴 严禁试飞！head_yaw 偏置>14° 极易跨 0/4095 接缝绞断跨颈线，请拔舵盘重对正 2048!]"
+                    head_yaw_danger = True
+                else:
+                    horn_warn = " <-- [偏差>23°，建议拔舵盘重套一格花键]" if abs(solved[idx]) > 0.40 else ""
                 if horn_warn or seam_warn:
                     warn_joints.append(name)
                 print(f"    {JOINT_CN_LABELS[name]:32s}: offset={solved[idx]:+8.4f} rad ({deg_off:+6.1f}°){horn_warn}{seam_warn}")
-            if warn_joints:
+            if head_yaw_danger:
+                print("  [🔴 强制安全阻断提示] head_yaw 机械零位偏置超过 ±14° (0.25 rad)，继续通电转头存在跨缝 359° 反转绞线风险！")
+                print("                        请断电拔下 head_yaw 舵盘重新对正 2048 中位后再重跑本步。")
+            elif warn_joints:
                 print(f"  [注意] 检测到 {warn_joints} 齿位偏大或逼近编码器接缝，强烈建议调整舵盘后重跑本步！")
 
         # Apply calibrated offsets onto bus instance for Step 4 & Step 5
@@ -386,6 +394,13 @@ def main() -> None:
             i2c_bus=args.i2c_bus,
         )
         print(f"  已连接芯片: {imu.chip_name}")
+        c0 = imu.stats()["ok_count"]
+        t_hz0 = time.monotonic()
+        time.sleep(1.0)
+        imu_hz = (imu.stats()["ok_count"] - c0) / max(time.monotonic() - t_hz0, 1e-3)
+        print(f"  [速率] IMU 实测刷新率: {imu_hz:.1f} Hz (50Hz 策略要求 >= 45 Hz)")
+        if imu_hz < 45.0:
+            print("  [⚠️ 警告] IMU 刷新率低于 45 Hz！请检查软件 I2C 延时 (i2c_gpio_delay_us) 或 BNO085 报告间隔配置。")
         imu_rot_list = cfg.get("imu_rot_matrix", None)
         do_imu = input("  是否开始 IMU 静态三姿标定 + 动态旋转正负号核验？(Y/s跳过) [默认 Y]: ").strip().lower()
         if do_imu != "s":

@@ -232,20 +232,34 @@ class FeetechPacketPort:
         target_bytes = expected_count * pkt_size
         buf = bytearray()
         t_end = time.monotonic() + deadline_s
-        while time.monotonic() < t_end:
-            rem = max(1, target_bytes - len(buf))
-            waiting = self.ser.in_waiting
-            chunk = self.ser.read(waiting if waiting > 0 else rem)
-            if chunk:
-                buf.extend(chunk)
-                if len(buf) >= target_bytes:
-                    parsed = parse_status_packets(bytes(buf), data_len)
-                    if len(parsed) >= expected_count:
-                        return parsed
-            else:
-                if len(buf) >= pkt_size:
-                    # Small inter-packet gap tolerance before concluding partial drop
+        orig_timeout = self.ser.timeout
+        try:
+            while True:
+                rem_time = t_end - time.monotonic()
+                if rem_time <= 0.0:
                     break
+                rem = max(1, target_bytes - len(buf))
+                waiting = self.ser.in_waiting
+                if waiting > 0:
+                    chunk = self.ser.read(min(waiting, rem))
+                else:
+                    # Cap each blocking read to remaining deadline (max 2 ms step) so 1 dropped servo never stalls 50 Hz
+                    step_to = min(rem_time, 0.002)
+                    if self.ser.timeout != step_to:
+                        self.ser.timeout = step_to
+                    chunk = self.ser.read(rem)
+                    if not chunk and len(buf) >= pkt_size and step_to >= 0.0015:
+                        # 1.5~2.0 ms of complete RX silence @ 1 Mbps (>10x packet gap) means remaining servos dropped
+                        break
+                if chunk:
+                    buf.extend(chunk)
+                    if len(buf) >= target_bytes:
+                        parsed = parse_status_packets(bytes(buf), data_len)
+                        if len(parsed) >= expected_count:
+                            return parsed
+        finally:
+            if self.ser.timeout != orig_timeout:
+                self.ser.timeout = orig_timeout
         return parse_status_packets(bytes(buf), data_len)
 
     def ping(self, servo_id: int, timeout_s: float = 0.012) -> bool:
@@ -520,7 +534,11 @@ class UnifiedFeetechBus:
         raw_rad = np.asarray(q_target14, dtype=np.float64) + self.offsets
         try:
             if self.pkt is not None:
-                ticks = [rad_to_ticks(float(r)) for r in raw_rad]
+                # Clamp strictly inside [35, 4060] to stay clear of the 0/4095 single-turn magnetic wrap seam
+                ticks = [
+                    max(HW_LIMIT_SAFE_MIN_TICK, min(HW_LIMIT_SAFE_MAX_TICK, rad_to_ticks(float(r))))
+                    for r in raw_rad
+                ]
                 self.pkt.sync_write_u16(self.ids, REG_GOAL_POSITION, ticks)
                 return True
             self.io.write_goal_position(self.ids, raw_rad.tolist())
@@ -605,7 +623,11 @@ class UnifiedFeetechBus:
         return q_now
 
     def soft_land_and_limp(self, pg: Optional[np.ndarray] = None) -> None:
-        """Damped crouch soft-landing if upright before cutting torque (protects 400g head from drop)."""
+        """MuJoCo-verified balanced forward crouch + torque ramp-down before cutting torque.
+
+        Prevents the backward tip-over caused by asymmetric knee saturation and cuts peak
+        400 g head ground-impact speed vs. instant limp.
+        """
         if not self.torque_enabled:
             self.limp(quiet=True)
             return
@@ -615,22 +637,23 @@ class UnifiedFeetechBus:
                 st = self.read_state(min_valid=12)
                 if st is not None:
                     q_cur = st.q.copy()
-                    # Gentle symmetrical crouch (+knee bend, -ankle compensate, level head)
+                    # Balanced forward crouch + gentle head tuck (MuJoCo verified: lowers head impact gently forward)
                     q_crouch = q_cur.copy()
-                    q_crouch[2] = np.clip(q_cur[2] - 0.22, DEFAULT_JOINT_LO[2] + 0.05, DEFAULT_JOINT_HI[2] - 0.05)
-                    q_crouch[3] = np.clip(q_cur[3] + 0.14, DEFAULT_JOINT_LO[3] + 0.05, DEFAULT_JOINT_HI[3] - 0.05)
-                    q_crouch[4] = np.clip(q_cur[4] - 0.18, DEFAULT_JOINT_LO[4] + 0.05, DEFAULT_JOINT_HI[4] - 0.05)
-                    q_crouch[11] = np.clip(q_cur[11] + 0.22, DEFAULT_JOINT_LO[11] + 0.05, DEFAULT_JOINT_HI[11] - 0.05)
-                    q_crouch[12] = np.clip(q_cur[12] + 0.14, DEFAULT_JOINT_LO[12] + 0.05, DEFAULT_JOINT_HI[12] - 0.05)
-                    q_crouch[13] = np.clip(q_cur[13] - 0.18, DEFAULT_JOINT_LO[13] + 0.05, DEFAULT_JOINT_HI[13] - 0.05)
-                    self.set_torque_limit_ram(650)
-                    for step_i in range(1, 21):
-                        alpha = step_i / 20.0
+                    q_crouch[2] = np.clip(q_cur[2] - 0.12, DEFAULT_JOINT_LO[2] + 0.03, DEFAULT_JOINT_HI[2] - 0.03)
+                    q_crouch[3] = np.clip(q_cur[3] + 0.12, DEFAULT_JOINT_LO[3] + 0.03, DEFAULT_JOINT_HI[3] - 0.03)
+                    q_crouch[4] = np.clip(q_cur[4] - 0.12, DEFAULT_JOINT_LO[4] + 0.03, DEFAULT_JOINT_HI[4] - 0.03)
+                    q_crouch[5] = np.clip(q_cur[5] - 0.15, DEFAULT_JOINT_LO[5] + 0.03, DEFAULT_JOINT_HI[5] - 0.03)
+                    q_crouch[6] = np.clip(q_cur[6] - 0.25, DEFAULT_JOINT_LO[6] + 0.03, DEFAULT_JOINT_HI[6] - 0.03)
+                    q_crouch[11] = np.clip(q_cur[11] + 0.12, DEFAULT_JOINT_LO[11] + 0.03, DEFAULT_JOINT_HI[11] - 0.03)
+                    q_crouch[12] = np.clip(q_cur[12] + 0.12, DEFAULT_JOINT_LO[12] + 0.03, DEFAULT_JOINT_HI[12] - 0.03)
+                    q_crouch[13] = np.clip(q_cur[13] - 0.12, DEFAULT_JOINT_LO[13] + 0.03, DEFAULT_JOINT_HI[13] - 0.03)
+                    for step_i in range(1, 23):
+                        alpha = step_i / 22.0
                         self.write_targets((1.0 - alpha) * q_cur + alpha * q_crouch)
                         time.sleep(0.02)
-                    for lim in (450, 220, 80, 0):
+                    for lim in (450, 250, 120, 50, 0):
                         self.set_torque_limit_ram(lim)
-                        time.sleep(0.06)
+                        time.sleep(0.09)
         except Exception:
             pass
         finally:

@@ -39,9 +39,13 @@ import argparse
 import atexit
 import json
 import os
+import shutil
 import signal
+import subprocess
 import sys
+import tempfile
 import time
+import wave
 from pathlib import Path
 from typing import Optional
 
@@ -72,11 +76,64 @@ LOW_VOLT_SUSTAIN_S = 1.50
 IDLE_LOW_VOLT_FLIP_LOCK_V = 6.80
 IDLE_LOW_VOLT_SUSTAIN_S = 2.00
 ENCODER_JUMP_CUTOFF_RAD = 0.80
+RAW_TICK_JUMP_CUTOFF = 700  # ~61.5 deg in 20 ms: catches 12-bit 0/4095 seam wrap even when unwrapped |dq| looks tiny!
 STALL_WALK_ERR_RAD = 0.45
 STALL_WALK_TICKS = 40      # 0.80 s @ 50 Hz
 STALL_STAND_ERR_RAD = 0.65
 STALL_STAND_TICKS = 60     # 1.20 s @ 50 Hz
 STALL_VEL_QUIET_RAD_S = 0.25
+
+
+class _AplaySounds:
+    """Zero-dependency non-blocking ALSA aplay WAV player with exact PCM volume cap (no pygame needed)."""
+
+    def __init__(self, directory: Path, volume: float):
+        self.dir = directory
+        self.vol = float(np.clip(volume, 0.05, 0.85))
+        self.cache_dir = Path(tempfile.gettempdir()) / f"openduck_sfx_v{int(round(self.vol * 100))}"
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self._scaled_cache: dict[str, Path] = {}
+        self._proc: Optional[subprocess.Popen] = None
+
+    def _get_scaled_wav(self, wav_name: str) -> Optional[Path]:
+        if wav_name in self._scaled_cache:
+            return self._scaled_cache[wav_name]
+        src = self.dir / wav_name
+        if not src.is_file():
+            return None
+        dst = self.cache_dir / wav_name
+        if not dst.is_file():
+            try:
+                with wave.open(str(src), "rb") as wf:
+                    params = wf.getparams()
+                    raw = wf.readframes(params.nframes)
+                if params.sampwidth == 2:
+                    pcm = np.frombuffer(raw, dtype=np.int16).astype(np.float32)
+                    scaled = np.clip(np.round(pcm * self.vol), -32768, 32767).astype(np.int16)
+                    with wave.open(str(dst), "wb") as out_wf:
+                        out_wf.setparams(params)
+                        out_wf.writeframes(scaled.tobytes())
+                else:
+                    shutil.copy2(src, dst)
+            except Exception:
+                dst = src
+        self._scaled_cache[wav_name] = dst
+        return dst
+
+    def play(self, wav_name: str) -> None:
+        p = self._get_scaled_wav(wav_name)
+        if p is None:
+            return
+        try:
+            if self._proc is not None and self._proc.poll() is None:
+                self._proc.terminate()
+            self._proc = subprocess.Popen(
+                ["aplay", "-q", str(p)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception:
+            pass
 
 
 def _load_duck_json(path: Path) -> dict:
@@ -176,9 +233,11 @@ def main() -> None:
             imu.stop()
             raise RuntimeError(f"无法读取 14 颗舵机状态 ({args.port})，请先运行 deploy/preflight_wizard.py 检查接线！")
         q_init = st0.q.copy()
+        raw_pos_init = st0.raw_pos.copy()
         print("[HWI] --start-paused 已生效：全身 14 轴保持 Torque OFF 松弛态，等待手机点【▶ 恢复】再软上电。", flush=True)
     else:
         q_init = bus.bumpless_turn_on()
+        raw_pos_init = bus._last_raw_pos.copy()
 
     init_state = "WALK" if (pg0[2] < -0.90 and np.max(np.abs(q_init - DEFAULT_HOME_CTRL)) < 0.35 and not standup_only) else "STANDUP"
     core = DualPolicyCore(
@@ -195,40 +254,44 @@ def main() -> None:
     )
     core._init_core_buffers(q_init, state=init_state)
 
-    # Optional onboard peripherals
+    # Optional onboard peripherals (prefer zero-dependency ALSA aplay on Pi to avoid pygame build/RAM overhead)
     onboard_sounds = None
     if expr.get("speaker", False):
         vol = float(np.clip(args.speaker_volume, 0.05, 0.85))
         assets_dir = ROOT / "web_teleop" / "sounds"
         if not assets_dir.is_dir():
             assets_dir = ROOT / "Open_Duck_Mini_Runtime" / "mini_bdx_runtime" / "assets"
-        try:
-            from mini_bdx_runtime.sounds import Sounds
-
-            onboard_sounds = Sounds(volume=vol, sound_directory=str(assets_dir))
-            print(f"[Audio] 板载 MAX98357A 喇叭已就绪 (mini_bdx_runtime, volume={vol:.2f})", flush=True)
-        except Exception:
+        if shutil.which("aplay") is not None and assets_dir.is_dir():
+            onboard_sounds = _AplaySounds(assets_dir, vol)
+            print(f"[Audio] 板载 MAX98357A 喇叭已就绪 (原生 ALSA aplay, volume={vol:.2f}，零 pygame 依赖)", flush=True)
+        else:
             try:
-                import pygame
+                from mini_bdx_runtime.sounds import Sounds
 
-                pygame.mixer.init()
+                onboard_sounds = Sounds(volume=vol, sound_directory=str(assets_dir))
+                print(f"[Audio] 板载扬声器已就绪 (mini_bdx_runtime, volume={vol:.2f})", flush=True)
+            except Exception:
+                try:
+                    import pygame
 
-                class _SimpleSounds:
-                    def __init__(self, directory: Path, volume: float):
-                        self.dir = directory
-                        self.vol = volume
+                    pygame.mixer.init()
 
-                    def play(self, wav_name: str) -> None:
-                        p = self.dir / wav_name
-                        if p.is_file():
-                            snd = pygame.mixer.Sound(str(p))
-                            snd.set_volume(self.vol)
-                            snd.play()
+                    class _SimpleSounds:
+                        def __init__(self, directory: Path, volume: float):
+                            self.dir = directory
+                            self.vol = volume
 
-                onboard_sounds = _SimpleSounds(assets_dir, vol)
-                print(f"[Audio] 板载 MAX98357A 喇叭已就绪 (pygame fallback, volume={vol:.2f})", flush=True)
-            except Exception as exc:
-                print(f"[Audio] 板载扬声器未启用: {exc}", flush=True)
+                        def play(self, wav_name: str) -> None:
+                            p = self.dir / wav_name
+                            if p.is_file():
+                                snd = pygame.mixer.Sound(str(p))
+                                snd.set_volume(self.vol)
+                                snd.play()
+
+                    onboard_sounds = _SimpleSounds(assets_dir, vol)
+                    print(f"[Audio] 板载扬声器已就绪 (pygame fallback, volume={vol:.2f})", flush=True)
+                except Exception as exc:
+                    print(f"[Audio] 板载扬声器未启用: {exc}", flush=True)
 
     projector = None
     if expr.get("projector", False):
@@ -272,6 +335,7 @@ def main() -> None:
     idle_low_volt_ticks = 0
     stall_ticks = np.zeros(14, dtype=np.int32)
     q_prev_valid: Optional[np.ndarray] = q_init.copy()
+    raw_pos_prev_valid: Optional[np.ndarray] = raw_pos_init.copy()
     battery_v: Optional[float] = None
     max_temp_c: Optional[float] = None
     fault_msg: str = ""
@@ -282,12 +346,13 @@ def main() -> None:
     prev_state = core.state
     loop_hz_ema = float(args.control_hz)
 
-    def _reset_watchdogs(q_ref: np.ndarray) -> None:
-        nonlocal consecutive_uart_drops, low_volt_ticks, q_prev_valid, fault_msg
+    def _reset_watchdogs(q_ref: np.ndarray, raw_pos_ref: Optional[np.ndarray] = None) -> None:
+        nonlocal consecutive_uart_drops, low_volt_ticks, q_prev_valid, raw_pos_prev_valid, fault_msg
         consecutive_uart_drops = 0
         low_volt_ticks = 0
         stall_ticks[:] = 0
         q_prev_valid = q_ref.copy()
+        raw_pos_prev_valid = (bus._last_raw_pos.copy() if raw_pos_ref is None else raw_pos_ref.copy())
         fault_msg = ""
 
     def _trigger_fault_limp(reason: str, soft_land: bool = False, pg_now: Optional[np.ndarray] = None) -> None:
@@ -321,19 +386,34 @@ def main() -> None:
                 if btns.A.triggered:
                     paused = not paused
                     if not paused:
-                        # Always re-read live pose & reset core buffers on Resume (even if torque stayed ON!)
-                        if not bus.torque_enabled:
-                            q_re = bus.bumpless_turn_on()
-                        else:
-                            st_re = bus.read_state(min_valid=14)
-                            q_re = st_re.q.copy() if st_re is not None else (q_prev_valid.copy() if q_prev_valid is not None else q_init.copy())
-                        _, pg_re, _ = imu.get_state()
-                        st_init = "WALK" if (pg_re[2] < -0.90 and np.max(np.abs(q_re - DEFAULT_HOME_CTRL)) < 0.35 and not standup_only) else "STANDUP"
-                        core._init_core_buffers(q_re, state=st_init)
-                        _reset_watchdogs(q_re)
-                        print(f"[Web] 恢复运行 -> 重新对齐姿态并切入 {st_init}", flush=True)
+                        # Always re-read live pose & reset core buffers on Resume (catch bus failure cleanly!)
+                        try:
+                            if not bus.torque_enabled:
+                                q_re = bus.bumpless_turn_on()
+                                raw_re = bus._last_raw_pos.copy()
+                            else:
+                                st_re = bus.read_state(min_valid=14)
+                                q_re = st_re.q.copy() if st_re is not None else (q_prev_valid.copy() if q_prev_valid is not None else q_init.copy())
+                                raw_re = st_re.raw_pos.copy() if st_re is not None else bus._last_raw_pos.copy()
+                            _, pg_re, _ = imu.get_state()
+                            st_init = "WALK" if (pg_re[2] < -0.90 and np.max(np.abs(q_re - DEFAULT_HOME_CTRL)) < 0.35 and not standup_only) else "STANDUP"
+                            core._init_core_buffers(q_re, state=st_init)
+                            _reset_watchdogs(q_re, raw_re)
+                            print(f"[Web] 恢复运行 -> 重新对齐姿态并切入 {st_init}", flush=True)
+                        except Exception as exc:
+                            paused = True
+                            fault_msg = f"软上电恢复失败: {exc}"
+                            bus.limp()
+                            print(f"[FAULT] {fault_msg}", flush=True)
                     else:
-                        print("[Web] 紧急暂停 (保持当前力矩/等待指令，点软卸力可释放电机)", flush=True)
+                        # E-STOP MUST release motor torque safely (never leave stalled motors locked at 100% bypassing guards!)
+                        fault_msg = ""
+                        if float(pg[2]) < -0.85:
+                            print("[Web] E-STOP 触发：机身直立，执行平衡前蹲阻尼软着陆并卸力 (Torque OFF)...", flush=True)
+                            bus.soft_land_and_limp(pg)
+                        else:
+                            print("[Web] E-STOP 触发：机身倾斜/倒地，0 ms 立即全轴卸力 (Torque OFF)！", flush=True)
+                            bus.limp()
 
                 if "torque_off" in actions:
                     paused = True
@@ -385,16 +465,25 @@ def main() -> None:
                     )
                     continue
 
-                # Guard 2: Encoder wrap / sudden >0.80 rad jump (prevents head_yaw 340 deg wire rip)
+                # Guard 2: Encoder wrap / sudden jump (checks BOTH unwrapped rad AND raw 12-bit 0/4095 seam wrap!)
                 if q_prev_valid is not None:
                     dq_jump = np.abs(q - q_prev_valid)
                     j_idx = int(np.argmax(dq_jump))
                     if float(dq_jump[j_idx]) > ENCODER_JUMP_CUTOFF_RAD:
                         _trigger_fault_limp(
-                            f"编码器单拍异常跳变/过零反转保护: {JOINT_NAMES[j_idx]} |dq|={dq_jump[j_idx]:.2f} rad > {ENCODER_JUMP_CUTOFF_RAD}！"
+                            f"编码器单拍异常跳变保护: {JOINT_NAMES[j_idx]} |dq|={dq_jump[j_idx]:.2f} rad > {ENCODER_JUMP_CUTOFF_RAD}！"
+                        )
+                        continue
+                if raw_pos_prev_valid is not None:
+                    raw_jump = np.abs(st_bus.raw_pos.astype(np.int32) - raw_pos_prev_valid.astype(np.int32))
+                    r_idx = int(np.argmax(raw_jump))
+                    if int(raw_jump[r_idx]) > RAW_TICK_JUMP_CUTOFF:
+                        _trigger_fault_limp(
+                            f"编码器跨 0/4095 接缝反转防绞线保护: {JOINT_NAMES[r_idx]} raw {int(raw_pos_prev_valid[r_idx])}->{int(st_bus.raw_pos[r_idx])}！"
                         )
                         continue
                 q_prev_valid = q.copy()
+                raw_pos_prev_valid = st_bus.raw_pos.copy()
 
                 # Guard 3: Debounced under-voltage cutoff (< 6.4V sustained >= 1.5s) & idle < 6.8V FLIP lock
                 if battery_v is not None:
@@ -464,7 +553,7 @@ def main() -> None:
                         web.trigger_action_sound("standup")
                 prev_state = st
             elif t0 - last_idle_poll_t >= 0.5:
-                # While paused / limp, lightly poll voltage & temperature at 2 Hz for phone HUD
+                # While paused / limp, lightly poll voltage & temperature at 2 Hz (and still enforce thermal/volt guard if torque ON)
                 last_idle_poll_t = t0
                 st_idle = bus.read_state(min_valid=10)
                 if st_idle is not None:
@@ -472,6 +561,10 @@ def main() -> None:
                         battery_v = st_idle.min_voltage_v
                     if st_idle.max_temp_c is not None:
                         max_temp_c = st_idle.max_temp_c
+                    if bus.torque_enabled and st_idle.max_temp_c is not None and st_idle.max_temp_c >= THERMAL_CUTOFF_C:
+                        _trigger_fault_limp(
+                            f"暂停态过温保护: {st_idle.max_temp_joint} 达到 {st_idle.max_temp_c:.1f}℃ >= {THERMAL_CUTOFF_C:.0f}℃！"
+                        )
 
             if web is not None:
                 roll_deg, pitch_deg = tilt_rp_deg_from_pg(pg)

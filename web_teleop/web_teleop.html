@@ -713,6 +713,28 @@
       color: #fde68a;
       background: rgba(245, 158, 11, 0.20);
     }
+    .fault-banner {
+      display: none;
+      position: fixed;
+      top: max(48px, env(safe-area-inset-top, 0px) + 46px);
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 35;
+      max-width: min(94vw, 680px);
+      padding: 6px 14px;
+      border-radius: 10px;
+      background: rgba(159, 18, 57, 0.94);
+      border: 1.5px solid #fda4af;
+      color: #fff1f2;
+      font-size: 12px;
+      font-weight: 700;
+      text-align: center;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      pointer-events: none;
+    }
+    .fault-banner.visible {
+      display: block;
+    }
 
     .metrics-grid {
       display: grid;
@@ -1053,9 +1075,10 @@
         <span class="pill mono kbd-tip">键盘: WASD 移动 · ←/→ 转向 · Space 急停</span>
         <button id="themeBtn" type="button" aria-label="切换鸭子界面皮肤">🎨 黑金萌鸭</button>
         <button id="fsBtn" type="button" aria-label="切换全屏">⛶ 全屏</button>
-        <button id="estopBtn" class="estop-btn" type="button" aria-label="急停或恢复">■ E-STOP 暂停</button>
+        <button id="estopBtn" class="estop-btn" type="button" aria-label="急停卸力或软上电恢复">■ E-STOP 卸力</button>
       </div>
     </header>
+    <div id="faultBanner" class="fault-banner" role="alert"></div>
 
     <!-- Main Dual-Joystick Cockpit -->
     <main class="cockpit">
@@ -1364,6 +1387,7 @@
       const allowFlipBtn = el("allowFlipBtn");
       const torqueOffBtn = el("torqueOffBtn");
       const battPill = el("battPill");
+      const faultBanner = el("faultBanner");
       const targetChips = Array.from(document.querySelectorAll(".audio-chip[data-target]"));
       const mZ = el("mZ");
       const mU = el("mU");
@@ -1708,7 +1732,7 @@
       function setPausedUI(paused) {
         isPaused = paused;
         estopBtn.classList.toggle("is-paused", paused);
-        estopBtn.textContent = paused ? "▶ 恢复控制" : "■ E-STOP 暂停";
+        estopBtn.textContent = paused ? "▶ 软上电恢复" : "■ E-STOP 卸力";
       }
 
       function setHeadModeUI(on) {
@@ -1771,16 +1795,28 @@
               pushAudioConfig();
               scheduleSend(true);
             }
-            const st = msg.paused ? "PAUSED" : (msg.state || "WALK");
+            const st = (msg.torque_on === false)
+              ? "LIMP"
+              : (msg.paused ? "PAUSED" : (msg.state || "WALK"));
             statePill.dataset.state = st;
             if (msg.fault_reason) {
               statePill.textContent = `${st} · 故障熔断`;
               statePill.title = msg.fault_reason;
               el("rightModeTag").textContent = msg.fault_reason.slice(0, 18);
+              if (faultBanner) {
+                faultBanner.textContent = `⚠️ ${msg.fault_reason}`;
+                faultBanner.classList.add("visible");
+              }
             } else {
-              statePill.textContent = msg.watchdog_tripped ? `${st} · 保护归零` : st;
+              statePill.textContent = st === "LIMP"
+                ? "LIMP · 已卸力"
+                : (msg.watchdog_tripped ? `${st} · 保护归零` : st);
               statePill.title = "";
               el("rightModeTag").textContent = st;
+              if (faultBanner) {
+                faultBanner.textContent = "";
+                faultBanner.classList.remove("visible");
+              }
             }
             setPausedUI(Boolean(msg.paused));
             if (typeof msg.head_mode === "boolean" && msg.head_mode !== headMode) {
