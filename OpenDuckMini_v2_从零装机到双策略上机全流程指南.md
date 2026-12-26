@@ -40,7 +40,7 @@
 > 本仓库已提供纯 `pyserial` 安全刷机与只读核账脚本 [configure_servo_safe.py](deploy/configure_servo_safe.py)，支持**先只读导出全量寄存器（`--dump-all`）**、自带**多舵机防误刷急停保护**，一次性写入全部防烧保护寄存器并强制 **`Lock(55) = 1`** 重新上锁：
 > - `P=25, D=0, I=0`（精准匹配 XML `kp=13.37`）、`Mode(33)=0`、`Homing_Offset(31)=0`（默认只读不写 `Addr 7`，避免与现行 STS Reserved 冲突）
 > - `Max_Temp(13)=70℃`（软件侧提前至 **`65℃`** 主动全轴优雅卸力）、`Min_Voltage(15)=5.0V`（`≥2.5V/节` 且躲过 `5.18V` 起立瞬跌）、`Max_Voltage(14)=9.0V`（防误插 3S 烧舵机）
-> - `Unloading_Condition(19)=46`（启用编码器故障 + 过温 + 过流 + 过载保护）、`Overload_Torque(36)=80%`、`Protection_Time(35)=1.5s`、`Protective_Torque(34)=20%`（触发后降额保命，绝不反写 90%！）、`Protection_Current(28)=500 (3.25A)`（严守官方 STS 表建议上限，并回读打印 `Phase(18) BIT2` 速度单位与 `Overcurrent_Time(38)`）
+> - `Unloading_Condition(19)=46`（启用编码器故障 + 过温 + 过流 + 过载保护；**刻意未开 Bit0 单颗硬件欠压**以防起立瞬跌致单腿软掉，欠压由软件 `6.4V/1.5s` 全轴软着陆守护，是否改 `47` 需结合实机台架决定）、`Overload_Torque(36)=80%`、`Protection_Time(35)=1.5s`、`Protective_Torque(34)=20%`（触发后降额保命，绝不反写 90%！）、`Protection_Current(28)=500 (3.25A)`（严守官方 STS 表建议上限；`Overcurrent_Time(38)` 默认只读回显未覆写，须在 `--dump-all` 实物快照中逐颗核对）
 > - 刷完自动温和转到 **`2048` 机械中心零位** 后立刻自动卸力（`Torque OFF`）；装机后补刷参数可加 `--keep-limits` 防覆盖硬件角度限位！
 
 ### 14 路关节与 ID 对照表

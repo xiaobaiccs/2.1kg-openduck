@@ -382,7 +382,18 @@ def main():
                     if web is not None:
                         cmds, btns, _, _ = web.get_last_command()
                         actions = web.pop_pending_actions()
-                        if btns.A.triggered:
+                        if "estop" in actions:
+                            paused = True
+                            print("[Web] E-STOP 已触发（幂等暂停）", flush=True)
+                        elif "resume" in actions:
+                            paused = False
+                            if not torque_on:
+                                torque_on = True
+                                ctrl.model.actuator_gainprm[:, 0] = 13.37
+                                ctrl.model.actuator_biasprm[:, 1] = -13.37
+                                ctrl._reset_buffers("STANDUP")
+                            print("[Web] 恢复运行", flush=True)
+                        elif btns.A.triggered:
                             paused = not paused
                             if not paused and not torque_on:
                                 torque_on = True

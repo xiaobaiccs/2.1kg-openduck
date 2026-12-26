@@ -424,10 +424,25 @@ def main() -> None:
                 if web.head_control_mode:
                     head_cmd = cmds[3:7].astype(np.float64)
 
-                if btns.A.triggered:
-                    paused = not paused
-                    if not paused:
-                        # Always re-read live pose & reset core buffers on Resume (catch bus failure cleanly!)
+                if "estop" in actions or "torque_off" in actions:
+                    # Strictly idempotent E-STOP / torque-off: NEVER resumes, bypasses 200 ms button debounce!
+                    was_active = (not paused) or bus.torque_enabled
+                    paused = True
+                    fault_msg = ""
+                    if was_active:
+                        if "estop" in actions and float(pg[2]) < -0.85:
+                            print("[Web] E-STOP 触发：机身直立，执行平衡前蹲阻尼软着陆并卸力 (Torque OFF)...", flush=True)
+                            bus.soft_land_and_limp(pg)
+                        elif "torque_off" in actions:
+                            bus.soft_land_and_limp(pg)
+                        else:
+                            print("[Web] E-STOP 触发：机身倾斜/倒地，0 ms 立即全轴卸力 (Torque OFF)！", flush=True)
+                            bus.limp()
+                    else:
+                        bus.limp(quiet=True)
+                elif "resume" in actions or (btns.A.triggered and paused):
+                    # Explicit owner-authenticated Resume: always re-read live 14/14 pose & reset buffers
+                    if paused:
                         try:
                             if not bus.torque_enabled:
                                 q_re = bus.bumpless_turn_on()
@@ -442,26 +457,21 @@ def main() -> None:
                             st_init = "WALK" if (pg_re[2] < -0.90 and np.max(np.abs(q_re - DEFAULT_HOME_CTRL)) < 0.35 and not standup_only) else "STANDUP"
                             core._init_core_buffers(q_re, state=st_init)
                             _reset_watchdogs(q_re, raw_re)
+                            paused = False
                             print(f"[Web] 恢复运行 -> 重新对齐姿态并切入 {st_init}", flush=True)
                         except Exception as exc:
                             paused = True
                             fault_msg = f"软上电恢复失败: {exc}"
                             bus.limp()
                             print(f"[FAULT] {fault_msg}", flush=True)
-                    else:
-                        # E-STOP MUST release motor torque safely (never leave stalled motors locked at 100% bypassing guards!)
-                        fault_msg = ""
-                        if float(pg[2]) < -0.85:
-                            print("[Web] E-STOP 触发：机身直立，执行平衡前蹲阻尼软着陆并卸力 (Torque OFF)...", flush=True)
-                            bus.soft_land_and_limp(pg)
-                        else:
-                            print("[Web] E-STOP 触发：机身倾斜/倒地，0 ms 立即全轴卸力 (Torque OFF)！", flush=True)
-                            bus.limp()
-
-                if "torque_off" in actions:
+                elif btns.A.triggered and not paused:
+                    # Owner gamepad/button A while active also pauses & releases torque safely
                     paused = True
                     fault_msg = ""
-                    bus.soft_land_and_limp(pg)
+                    if float(pg[2]) < -0.85:
+                        bus.soft_land_and_limp(pg)
+                    else:
+                        bus.limp()
                 if "toggle_standup_only" in actions:
                     standup_only = not standup_only
                     if standup_only:

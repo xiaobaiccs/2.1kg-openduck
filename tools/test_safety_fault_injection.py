@@ -219,7 +219,7 @@ def test_1_partial_axis_permanent_dropout() -> None:
         if head_trip is None and any(int(st.missing_ticks[i]) >= prd.HEAD_AXIS_MISSING_CUTOFF_TICKS for i in HEAD_JOINT_INDICES):
             head_trip = tick
     assert head_trip == prd.HEAD_AXIS_MISSING_CUTOFF_TICKS == 15
-    print("[PASS 1/7] P0-01 Partial-axis dropout: leg trips @ tick 8, head @ tick 15, stale temp/qd isolated")
+    print("[PASS 1/10] P0-01 Partial-axis dropout: leg trips @ tick 8, head @ tick 15, stale temp/qd isolated")
 
 
 def test_2_phase_bit2_speed_unit_and_mixed_batch() -> None:
@@ -250,7 +250,7 @@ def test_2_phase_bit2_speed_unit_and_mixed_batch() -> None:
     except RuntimeError:
         raised = True
     assert raised, "Mixed Phase BIT2 batch MUST raise RuntimeError!"
-    print("[PASS 2/7] P0-02 Phase(18) BIT2 auto-scale (1.0x vs 50.0x) & mixed-batch abort verified")
+    print("[PASS 2/10] P0-02 Phase(18) BIT2 auto-scale (1.0x vs 50.0x) & mixed-batch abort verified")
 
 
 def test_3_readonly_dump_and_safe_flash_defaults() -> None:
@@ -272,13 +272,13 @@ def test_3_readonly_dump_and_safe_flash_defaults() -> None:
     assert pkt.read_u8(23, REG_LOCK) == 1
     assert pkt.read_u8(23, REG_RETURN_DELAY) == 99, "Addr 7 must NOT be written by default!"
     assert pkt.read_u16(23, REG_MIN_ANGLE_LIMIT) == 500 and pkt.read_u16(23, REG_MAX_ANGLE_LIMIT) == 3500
-    print("[PASS 3/7] P1-02/03/04/P2-01 Read-only --dump-all (0 writes), Curr=500, Unload=46, MinV=50, Addr7 untouched, --keep-limits")
+    print("[PASS 3/10] P1-02/03/04/P2-01 Read-only --dump-all (0 writes), Curr=500, Unload=46, MinV=50, Addr7 untouched, --keep-limits")
 
 
 def test_4_thermal_margin() -> None:
     """Verify P1-03 proactive thermal cutoff is strictly below 70 C hardware limit."""
     assert prd.THERMAL_CUTOFF_C == 65.0 and prd.THERMAL_CUTOFF_C < 70.0
-    print("[PASS 4/7] P1-03 Software thermal cutoff 65.0 C (< 70 C hardware limit) verified")
+    print("[PASS 4/10] P1-03 Software thermal cutoff 65.0 C (< 70 C hardware limit) verified")
 
 
 def test_5_rustypot_default_refusal() -> None:
@@ -294,7 +294,7 @@ def test_5_rustypot_default_refusal() -> None:
     assert res.returncode != 0
     combined = res.stdout + res.stderr
     assert "安全拒绝" in combined and "rustypot" in combined, combined
-    print("[PASS 5/7] P1-05 Default refusal of unsafe --backend rustypot verified")
+    print("[PASS 5/10] P1-05 Default refusal of unsafe --backend rustypot verified")
 
 
 def test_6_standup_only_flip_hard_lock() -> None:
@@ -302,11 +302,11 @@ def test_6_standup_only_flip_hard_lock() -> None:
     src = (ROOT / "deploy" / "pi_run_duck.py").read_text(encoding="utf-8")
     assert "if standup_only and not core.allow_flip:" in src
     assert "网页禁止开启仰卧 FLIP" in src
-    print("[PASS 6/7] P1-07 Hard lock blocking web toggle_flip during standup_only verified")
+    print("[PASS 6/10] P1-07 Hard lock blocking web toggle_flip during standup_only verified")
 
 
 def test_7_web_single_operator_lease_and_emergency_override() -> None:
-    """Verify P1-06 single-operator lease blocks bystander hijack while allowing emergency E-STOP."""
+    """Verify P1-06 + review F-01/F-02: lease blocks bystander cmd/A/resume; estop is idempotent & zero-deadzone."""
     ctrl = WebController(host="127.0.0.1", port=0, preview_mode=True)
     try:
         s1 = SimpleNamespace(cid=1)
@@ -319,18 +319,35 @@ def test_7_web_single_operator_lease_and_emergency_override() -> None:
         cmds1, _, _, _ = ctrl.get_last_command()
         assert cmds1[0] > 0.15, f"Expected operator 1 forward vx, got {cmds1[0]}"
 
-        # Bystander 2 tries to hijack backward -> rejected as spectator, vx untouched
-        rep = ctrl._handle_client_json(s2, json.dumps({"type": "cmd", "ly": -1.0, "lx": 0.0, "rx": 0.0}))
-        assert rep is not None and json.loads(rep)["type"] == "spectator"
-        cmds_after, _, _, _ = ctrl.get_last_command()
-        assert cmds_after[0] > 0.15, f"Bystander hijacked vx to {cmds_after[0]}!"
+        # Bystander 2 cannot hijack cmd, A, or resume (F-01)
+        for bad_msg in (
+            {"type": "cmd", "ly": -1.0, "lx": 0.0, "rx": 0.0},
+            {"type": "btn", "name": "A", "action": "tap"},
+            {"type": "btn", "name": "resume", "action": "tap"},
+        ):
+            rep = ctrl._handle_client_json(s2, json.dumps(bad_msg))
+            assert rep is not None and json.loads(rep)["type"] == "spectator", f"Expected spectator for {bad_msg}, got {rep}"
+        cmds_after, btns_after, _, _ = ctrl.get_last_command()
+        assert cmds_after[0] > 0.15 and not btns_after.A.triggered
+        assert "resume" not in ctrl.pop_pending_actions()
 
-        # Bystander 2 presses emergency E-STOP -> ALWAYS honored & zeroes velocity!
-        ctrl.buttons.A.last_pressed_time = 0.0
+        # Bystander 2 presses emergency E-STOP immediately (0 ms after startup, NO debounce hack -> F-02!)
         ctrl._handle_client_json(s2, json.dumps({"type": "btn", "name": "estop", "action": "tap"}))
         cmds_es, btns_es, _, _ = ctrl.get_last_command()
         acts = ctrl.pop_pending_actions()
-        assert cmds_es[0] == 0.0 and btns_es.A.triggered and "estop" in acts
+        assert cmds_es[0] == 0.0 and "estop" in acts and not btns_es.A.triggered, (
+            f"estop must go via idempotent action (not A toggle): cmds={cmds_es[0]}, A={btns_es.A.triggered}, acts={acts}"
+        )
+
+        # Same-tick conflict: owner sends resume, bystander sends estop -> estop wins and discards resume!
+        ctrl._handle_client_json(s1, json.dumps({"type": "btn", "name": "resume", "action": "tap"}))
+        ctrl._handle_client_json(s2, json.dumps({"type": "btn", "name": "estop", "action": "tap"}))
+        acts_conflict = ctrl.pop_pending_actions()
+        assert "estop" in acts_conflict and "resume" not in acts_conflict
+
+        # Owner alone can send resume cleanly
+        ctrl._handle_client_json(s1, json.dumps({"type": "btn", "name": "resume", "action": "tap"}))
+        assert "resume" in ctrl.pop_pending_actions()
 
         # Bystander 2 explicitly takes control -> zeroed handoff & now can drive
         rep_tc = ctrl._handle_client_json(s2, json.dumps({"type": "take_control"}))
@@ -340,7 +357,7 @@ def test_7_web_single_operator_lease_and_emergency_override() -> None:
         assert cmds2[0] < -0.10, f"Expected operator 2 reverse vx after take_control, got {cmds2[0]}"
     finally:
         ctrl.stop()
-    print("[PASS 7/8] P1-06 Web single-operator lease + universal E-STOP override + explicit take_control verified")
+    print("[PASS 7/10] P1-06 + F-01/F-02 Web lease blocks bystander A/resume; E-STOP idempotent & zero-deadzone")
 
 
 def test_8_bumpless_raw_tick_nan_and_alarm() -> None:
@@ -372,7 +389,150 @@ def test_8_bumpless_raw_tick_nan_and_alarm() -> None:
 
     # F-04 Hardware alarm decode
     assert prd._decode_servo_alarm(0x2C) == "过温+过流+过载"
-    print("[PASS 8/8] F-02/F-03/F-04 Raw-tick soft turn-on, NaN/Inf rejection & hardware alarm decode verified")
+    print("[PASS 8/10] F-02/F-03/F-04 Raw-tick soft turn-on, NaN/Inf rejection & hardware alarm decode verified")
+
+
+def test_9_main_loop_idempotent_estop_and_zero_deadzone() -> None:
+    """Verify real pi_run_duck.main() loop: 1st estop @ 0.01s stops, 2nd/3rd estop stays paused, bystander A/resume blocked, owner resume works."""
+    import contextlib
+    import io
+    from unittest import mock
+
+    class _StopLoop(Exception):
+        pass
+
+    class _MockIMU:
+        chip_name = "MOCK_IMU"
+        def get_state(self):
+            return np.zeros(3), np.array([0.0, 0.0, -1.0]), 0.0
+        def get_yaw_6axis(self):
+            return 0.0
+        def stop(self):
+            pass
+
+    class _MockCore:
+        def __init__(self, *args, **kwargs):
+            self.state = "STANDUP"
+            self.prev_target = np.zeros(14)
+            self.allow_flip = False
+            self.last_z_est = 0.16
+            self.fault_reason = ""
+        def _init_core_buffers(self, q, state="STANDUP"):
+            self.state = state
+        def compute_target(self, **kwargs):
+            return np.zeros(14), "STANDUP"
+
+    class _ProbeBus:
+        def __init__(self):
+            self.torque_enabled = False
+            self.pkt = None
+            self.io = None
+            self._last_raw_pos = np.full(14, 2048, dtype=np.int32)
+            self._missing_ticks = np.zeros(14, dtype=np.int32)
+            self.turn_on_calls = 0
+            self.limp_calls = 0
+            self.soft_land_calls = 0
+        def reset_missing_counters(self):
+            self._missing_ticks[:] = 0
+        def bumpless_turn_on(self):
+            self.turn_on_calls += 1
+            self.torque_enabled = True
+            return np.zeros(14)
+        def read_state(self, min_valid=12):
+            from deploy.feetech_bus import BusState
+            return BusState(
+                q=np.zeros(14), qd=np.zeros(14), load_pct=np.zeros(14),
+                voltage_v=np.full(14, 7.8), temp_c=np.full(14, 35.0),
+                errors=np.zeros(14, dtype=np.int32), valid_mask=np.ones(14, dtype=bool),
+                raw_pos=np.full(14, 2048, dtype=np.int32), n_valid=14,
+                min_voltage_v=7.8, max_temp_c=35.0, max_temp_joint=JOINT_NAMES[0],
+                missing_ticks=np.zeros(14, dtype=np.int32),
+            )
+        def write_targets(self, q):
+            return True
+        def soft_land_and_limp(self, pg=None):
+            self.soft_land_calls += 1
+            self.torque_enabled = False
+        def limp(self, quiet=False):
+            self.limp_calls += 1
+            self.torque_enabled = False
+        def close(self):
+            pass
+
+    real_web = WebController(host="127.0.0.1", port=0, preview_mode=False)
+    s1 = SimpleNamespace(cid=1)
+    s2 = SimpleNamespace(cid=2)
+    real_web._clients[1] = s1  # type: ignore[assignment]
+    real_web._clients[2] = s2  # type: ignore[assignment]
+    # Operator 1 establishes lease immediately
+    real_web._handle_client_json(s1, json.dumps({"type": "cmd", "ly": 0.5, "lx": 0.0, "rx": 0.0}))
+
+    bus = _ProbeBus()
+    step_box = {"n": 0}
+    orig_get_last = real_web.get_last_command
+
+    def _scripted_get_last():
+        step_box["n"] += 1
+        n = step_box["n"]
+        if n == 1:
+            # 0.01s after startup (inside 200ms button deadzone): bystander hits 1st E-STOP -> MUST stop!
+            real_web._handle_client_json(s2, json.dumps({"type": "btn", "name": "estop", "action": "tap"}))
+        elif n == 2:
+            # Verify stopped on step 1; now bystander hits 2nd E-STOP -> MUST remain paused!
+            assert bus.torque_enabled is False and bus.soft_land_calls == 1
+            real_web._handle_client_json(s2, json.dumps({"type": "btn", "name": "estop", "action": "tap"}))
+        elif n == 3:
+            # Still paused! Now bystander tries A and resume -> MUST be rejected!
+            assert bus.torque_enabled is False and bus.turn_on_calls == 1
+            real_web._handle_client_json(s2, json.dumps({"type": "btn", "name": "A", "action": "tap"}))
+            real_web._handle_client_json(s2, json.dumps({"type": "btn", "name": "resume", "action": "tap"}))
+        elif n == 4:
+            # Still paused! Now owner 1 sends explicit resume -> MUST re-energize!
+            assert bus.torque_enabled is False and bus.turn_on_calls == 1
+            real_web._handle_client_json(s1, json.dumps({"type": "btn", "name": "resume", "action": "tap"}))
+        elif n == 5:
+            # Owner resumed successfully! (1 soft_land from step 1 E-STOP; finally will perform exit soft_land #2)
+            assert bus.torque_enabled is True and bus.turn_on_calls == 2 and bus.soft_land_calls == 1
+            raise _StopLoop()
+        return orig_get_last()
+
+    real_web.get_last_command = _scripted_get_last  # type: ignore[method-assign]
+
+    try:
+        argv = ["pi_run_duck.py", "--web", "--config", str(ROOT / "__nonexistent_cfg__.json")]
+        with mock.patch.object(sys, "argv", argv), \
+             mock.patch.object(prd, "PiImu", lambda **kwargs: _MockIMU()), \
+             mock.patch.object(prd, "UnifiedFeetechBus", lambda **kwargs: bus), \
+             mock.patch.object(prd, "DualPolicyCore", _MockCore), \
+             mock.patch("web_teleop.web_controller.WebController", lambda *args, **kwargs: real_web), \
+             mock.patch("web_teleop.web_controller.get_lan_ips", lambda: []), \
+             mock.patch("time.sleep", lambda _s: None), \
+             contextlib.redirect_stdout(io.StringIO()):
+            try:
+                prd.main()
+            except _StopLoop:
+                pass
+    finally:
+        real_web.stop()
+    assert step_box["n"] == 5 and bus.turn_on_calls == 2 and bus.soft_land_calls == 2 and bus.torque_enabled is False
+    print("[PASS 9/10] Main-loop end-to-end: 1st estop @ 0.01s stops, 2nd estop/bystander A/resume blocked, owner resume works")
+
+
+def test_10_soft_land_requires_14_of_14() -> None:
+    """Verify R-03: soft_land_and_limp() skips crouch and immediately limps when any servo is missing (13/14)."""
+    from deploy.feetech_bus import REG_GOAL_POSITION, REG_TORQUE_ENABLE
+
+    bus, pkt = _make_mock_bus(phase_val=0x04)
+    assert bus.read_state(min_valid=14) is not None
+    pkt.write_log.clear()
+    # Drop 1 servo (13/14 online)
+    pkt.dropped.add(JOINT_IDS["left_knee"])
+    bus.soft_land_and_limp(np.array([0.0, 0.0, -1.0]))
+    goal_writes = [w for w in pkt.write_log if w[1] == REG_GOAL_POSITION]
+    torque_off_writes = [w for w in pkt.write_log if w[1] == REG_TORQUE_ENABLE and w[2] == [0]]
+    assert len(goal_writes) == 0, f"soft_land must NOT write crouch Goal_Position with missing servo: {len(goal_writes)}"
+    assert len(torque_off_writes) >= 14 and bus.torque_enabled is False
+    print("[PASS 10/10] R-03 soft_land_and_limp() skips crouch on 13/14 missing axis and executes immediate 0ms limp")
 
 
 if __name__ == "__main__":
@@ -384,4 +544,6 @@ if __name__ == "__main__":
     test_6_standup_only_flip_hard_lock()
     test_7_web_single_operator_lease_and_emergency_override()
     test_8_bumpless_raw_tick_nan_and_alarm()
-    print("\nALL 8 FAULT-INJECTION REGRESSION TESTS PASSED!")
+    test_9_main_loop_idempotent_estop_and_zero_deadzone()
+    test_10_soft_land_requires_14_of_14()
+    print("\nALL 10 FAULT-INJECTION REGRESSION TESTS PASSED!")

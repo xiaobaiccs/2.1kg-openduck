@@ -191,6 +191,11 @@ class WebController:
 
         self.head_control_mode = bool(only_head_control)
         self.buttons = Buttons()
+        # Clear initial 200 ms button debounce even when real mini_bdx_runtime.buttons.Buttons is imported
+        for _bname in ("A", "B", "X", "Y", "LB", "RB", "dpad_up", "dpad_down"):
+            _bobj = getattr(self.buttons, _bname, None)
+            if _bobj is not None and hasattr(_bobj, "last_pressed_time"):
+                _bobj.last_pressed_time = 0.0
 
         self._lock = threading.Lock()
         self._last_commands = np.zeros(7, dtype=np.float32)
@@ -558,7 +563,8 @@ class WebController:
             name = str(msg.get("name", ""))
             action = str(msg.get("action", "tap"))  # tap | down | up
             sound_reply: Optional[str] = None
-            is_emergency = name in ("estop", "torque_off", "A")
+            # Only strictly idempotent STOP actions bypass the operator lease (never A or resume!)
+            is_emergency = name in ("estop", "torque_off")
             with self._lock:
                 if not is_emergency and not self._can_control_locked(session.cid, now):
                     return json.dumps({"type": "spectator", "owner_client_id": self._active_client_id})
@@ -593,12 +599,18 @@ class WebController:
                                 separators=(",", ":"),
                             )
                 elif name == "estop":
+                    # Strictly idempotent E-STOP: never toggles A, never resumes, bypasses 200 ms button debounce!
                     self._zero_motion_locked()
-                    self._pulse_buttons.add("A")
+                    self._pending_actions.discard("resume")
                     self._pending_actions.add("estop")
-                elif name in ("sim_fall", "sim_stand", "torque_off", "toggle_standup_only", "toggle_flip"):
-                    if name == "torque_off":
-                        self._zero_motion_locked()
+                elif name == "torque_off":
+                    self._zero_motion_locked()
+                    self._pending_actions.discard("resume")
+                    self._pending_actions.add("torque_off")
+                elif name == "resume":
+                    if "estop" not in self._pending_actions and "torque_off" not in self._pending_actions:
+                        self._pending_actions.add("resume")
+                elif name in ("sim_fall", "sim_stand", "toggle_standup_only", "toggle_flip"):
                     self._pending_actions.add(name)
             return sound_reply
 

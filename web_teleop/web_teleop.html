@@ -1909,7 +1909,14 @@
         emergencyStopZero();
         sendRaw({ type: "btn", name: "estop", action: "tap" });
       }
-      estopBtn.addEventListener("click", triggerEstop);
+      function triggerResume() {
+        haptic(18);
+        emergencyStopZero();
+        sendRaw({ type: "btn", name: "resume", action: "tap" });
+      }
+      estopBtn.addEventListener("click", () => {
+        if (isPaused) { triggerResume(); } else { triggerEstop(); }
+      });
       el("portraitEstopBtn").addEventListener("click", triggerEstop);
 
       const THEMES = [

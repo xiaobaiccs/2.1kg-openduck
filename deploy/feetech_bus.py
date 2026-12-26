@@ -722,7 +722,8 @@ class UnifiedFeetechBus:
         try:
             is_upright = pg is not None and float(pg[2]) < -0.85
             if is_upright and self.pkt is not None:
-                st = self.read_state(min_valid=12)
+                # Require full 14/14 fresh pose before crafting crouch trajectory; any missing axis falls back to 0ms limp!
+                st = self.read_state(min_valid=14)
                 if st is not None:
                     q_cur = st.q.copy()
                     # Balanced forward crouch + gentle head tuck (MuJoCo verified: lowers head impact gently forward)

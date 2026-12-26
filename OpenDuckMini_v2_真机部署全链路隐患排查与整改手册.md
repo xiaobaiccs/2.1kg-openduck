@@ -117,17 +117,17 @@
 
 ---
 
-### （八）🔴 第六轮「独立第三方安全审查（Kimi 故障注入）闭环加固」（累计 52 项全链路闭环）
+### （八）🔴 第六轮「独立第三方安全审查与复审加固」（离线代码与故障注入已验证，真机须按 A→D 分级上电实测）
 
 | 编号 | 级别 | 审查发现与实证 | 已落盘根治方案 |
 | :---: | :---: | :--- | :--- |
-| **K-01** | 🔴 阻断 | **1~2 颗舵机永久掉线可绕过 `min_valid=12` 总线超时，陈旧 `q/qd/temp` 污染过温/跳变/堵转保护** | `feetech_bus.py` 维护 14 轴独立 `missing_ticks` 且仅以 `valid_mask` 新鲜轴计算极值；`pi_run_duck.py` 新增 Guard -1（腿轴缺帧 `≥8` 拍 / 头颈轴 `≥15` 拍即 `0ms` 卸力），缺帧轴绝不衰减 `stall_ticks`；暂停恢复强求 `14/14`。 |
+| **K-01** | 🔴 阻断 | **1~2 颗舵机永久掉线可绕过 `min_valid=12` 总线超时，陈旧 `q/qd/temp` 污染过温/跳变/堵转保护** | `feetech_bus.py` 维护 14 轴独立 `missing_ticks` 且仅以 `valid_mask` 新鲜轴计算极值；`pi_run_duck.py` 新增 Guard -1（腿轴缺帧 `≥8` 拍 / 头颈轴 `≥15` 拍即 `0ms` 卸力），缺帧轴绝不衰减 `stall_ticks`；暂停恢复及 `soft_land_and_limp()` 均强求 `14/14`（缺帧直接 `0ms limp`）。 |
 | **K-02** | 🔴 阻断 | **未读 `Phase(18) BIT2`，若实物为粗速度单位 (`0.732 RPM`) 速度会被缩小 50 倍** | `UnifiedFeetechBus.detect_speed_unit_from_phase()` 在 `Torque=0` 只读 14 轴 `addr 18` 自动适配 `1.0x / 50.0x` 比例并拒绝混批固件；`configure_servo_safe.py` 新增 `--dump-all` 纯只读快照导出（含 `Phase`、`Overcurrent_Time 38`、`Present_Current 69`）。 |
-| **K-03** | 🟠 保护参数 | **`Protection_Current=600` 超 STS 官方表建议上限 `500`；软件过温 `72℃` 高于硬件 `70℃`；漏编码器卸载位；`addr 7` 在现行 STS 表为 Reserved** | `configure_servo_safe.py` 默认改为 `protect_current=500 (3.25A)`、`unloading_mask=46`（补 Bit1 编码器故障）、`min_v=50 (5.0V)`、默认只读不写 `addr 7` 并新增 `--keep-limits`；`pi_run_duck.py` 软件过温熔断下调至 **`65℃`**（留 5℃ 正向裕量）。 |
+| **K-03** | 🟠 保护参数 | **`Protection_Current=600` 超 STS 官方表建议上限 `500`；软件过温 `72℃` 高于硬件 `70℃`；漏编码器卸载位；`addr 7` 在现行 STS 表为 Reserved** | `configure_servo_safe.py` 默认改为 `protect_current=500 (3.25A)`、`unloading_mask=46`（补 Bit1 编码器故障；刻意未开 Bit0 欠压硬切防瞬跌单腿软掉，且 `addr 38` 只读未覆写，两者均须在实物台架核验）、`min_v=50 (5.0V)`、默认只读不写 `addr 7` 并新增 `--keep-limits`；`pi_run_duck.py` 软件过温熔断下调至 **`65℃`**（留 5℃ 正向裕量）。 |
 | **K-04** | 🟠 后端防护 | **`rustypot` 后备分支缺少电压/温度/报警/RAM 限力矩与跨缝夹紧** | `pi_run_duck.py` 默认硬拒 `--backend rustypot`（须显式传 `--allow-unsafe-rustypot` 才放行）。 |
 | **K-05** | 🟠 状态锁 | **`--standup-only` 首飞模式下网页 `toggle_flip` 仍可重新打开仰卧 FLIP** | `pi_run_duck.py` 在 `standup_only=True` 时硬锁拒绝网页 `toggle_flip` 开启请求。 |
-| **K-06** | 🟡 遥控边界 | **多手机连入网页可互抢摇杆；AP 默认密码 `openduck123` 公开** | `web_controller.py` 新增 2s 单控制者租约（旁观客户端不可抢摇杆、可显式 `take_control`，**`E-STOP / torque_off` 永远全员放行**）；`wifi_ap_switch.sh` 使用默认密码时醒目提醒自定义强密码。 |
-| **K-07** | 🟡 流程规范 | **装机指南需固化分级上电与故障注入回归测试** | 装机指南接入 A/B/C/D 四级分级上电清单；新增涵盖双膝 100 拍永久掉线、`Phase BIT2=0` 50x 缩放、单控权防抢控、过温 65℃ 与 `rustypot` 拦截的自动化故障注入测试。 |
+| **K-06** | 🔴 急停/租约 | **复审 F-01 & F-02：非 owner 发 `A`/二次 `estop` 可恢复运行；真机 `mini_bdx_runtime.buttons` 启动 200ms 死区吞掉首次急停** | 彻底拆分 **`estop`（全员零延迟幂等只停不启，绕开 `Buttons` 200ms 防抖）** 与 **`resume`（仅当前控制者鉴权恢复）**；租约豁免名单移除 `A`；`WebController.__init__` 同步清除所有 `buttons.*.last_pressed_time=0.0`；前端横屏按钮分态发 `estop`/`resume`，竖屏急停钮与空格永远只发 `estop`；`wifi_ap_switch.sh` 提醒自定义强密码。 |
+| **K-07** | 🟡 流程与回归 | **装机指南需固化分级上电与故障注入回归测试** | 装机指南接入 A/B/C/D 四级分级上电清单；常驻测试 [tools/test_safety_fault_injection.py](tools/test_safety_fault_injection.py) 覆盖双膝掉线、`Phase BIT2`、只读快照、非 owner 拒恢复、连拍 `estop` 幂等、真机启动 0.01s 零死区急停与缺帧软着陆退化 `limp`。 |
 
 ---
 

@@ -70,7 +70,13 @@ def main() -> None:
             cmds, btns, lt, rt = ctrl.get_last_command()
             actions = ctrl.pop_pending_actions()
 
-            if btns.A.triggered:
+            if "estop" in actions or "torque_off" in actions:
+                paused = True
+                print("[UI] E-STOP / 软卸力 -> 已暂停（幂等）", flush=True)
+            elif "resume" in actions:
+                paused = False
+                print("[UI] 恢复运行", flush=True)
+            elif btns.A.triggered:
                 paused = not paused
                 print(f"[UI] E-STOP / 暂停 -> {paused}", flush=True)
             if btns.X.triggered:
